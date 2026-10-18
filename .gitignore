@@ -23,6 +23,7 @@ __pycache__/
 
 # ad-hoc run logs
 *.log
+logs*
 
 # OS junk
 .DS_Store
@@ -31,3 +32,8 @@ Thumbs.db
 # local-only scratch and archived runs -- not published
 to_delete_later/
 node_modules/
+final_dataset/  
+
+# scripts
+add_pancancer_clonotypes.py
+build_final_dataset.py
