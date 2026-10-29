@@ -1,5 +1,0 @@
-scope,n_clonotypes,rule,threshold,TP,FP,TN,FN,accuracy,sensitivity,specificity,precision,gmean,balanced_accuracy,f1,mcc
-all patients,118,fisher_jenks,0.486814,42,22,33,21,0.635593,0.666667,0.6,0.65625,0.632456,0.633333,0.661417,0.267014
-all patients,118,best_at_any_threshold,0.162551,60,30,25,3,0.720339,0.952381,0.454545,0.666667,0.657952,0.703463,0.784314,0.477164
-predicTCR Fig. 3d patients,104,fisher_jenks,0.486814,37,17,30,20,0.644231,0.649123,0.638298,0.685185,0.643688,0.64371,0.666667,0.286301
-predicTCR Fig. 3d patients,104,best_at_any_threshold,0.169784,54,25,22,3,0.730769,0.947368,0.468085,0.683544,0.66592,0.707727,0.794118,0.483866

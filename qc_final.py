@@ -58,7 +58,12 @@ from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 import pandas as pd
 import scanpy as sc
-from anndata.io import write_elem
+# anndata moved these from .experimental to .io in 0.11; this project runs
+# against both, so import from whichever this environment provides.
+try:
+    from anndata.io import write_elem
+except ImportError:                      # anndata < 0.11
+    from anndata.experimental import write_elem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FINAL = os.path.join(HERE, "final_dataset")

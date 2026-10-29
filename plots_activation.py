@@ -72,7 +72,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from anndata.io import read_elem
+# anndata moved these from .experimental to .io in 0.11; this project runs
+# against both, so import from whichever this environment provides.
+try:
+    from anndata.io import read_elem
+except ImportError:                      # anndata < 0.11
+    from anndata.experimental import read_elem
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from scipy.stats import (gaussian_kde, mannwhitneyu, spearmanr, wasserstein_distance,

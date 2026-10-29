@@ -1,5 +1,0 @@
-stratum,n_clonotypes,n_TR,base_rate,n_patients_scored,macro_auc,pooled_auc,pooled_pr_auc
-singleton,19,10,0.526316,3,0.333333,0.444444,0.654632
-2-4 cells,18,14,0.777778,1,1.0,0.910714,0.976053
-5-19 cells,21,9,0.428571,1,0.5,0.935185,0.878263
->=20 cells,60,30,0.5,5,0.7,0.914444,0.924739

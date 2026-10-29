@@ -37,7 +37,12 @@ import h5py
 import numpy as np
 import pandas as pd
 import scipy.io
-from anndata.io import read_elem
+# anndata moved these from .experimental to .io in 0.11; this project runs
+# against both, so import from whichever this environment provides.
+try:
+    from anndata.io import read_elem
+except ImportError:                      # anndata < 0.11
+    from anndata.experimental import read_elem
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))

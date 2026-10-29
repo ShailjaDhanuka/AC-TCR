@@ -99,7 +99,9 @@ What it does, in order:
      except grouped explicitly by (patient, clonotype) rather than assuming
      the clonotype label is already patient-prefixed, so it's safe even if
      two different patients happen to reuse the same clonotype label).
-  3. Scores every cell with the saved production Random Forest -> P_TR.
+  3. Scores every cell with the bundle handed to --model-path -> P_TR.
+     The shipped bundle is the 11-gene elastic net
+     (results/production_final/elasticnet_lr_production_11gene.joblib).
   4. Finds a Fisher-Jenks threshold on THIS dataset's own P_TR distribution
      (same convention as NEW_MODEL_ANALYSIS/testing_new_datasets.py --
      external/unlabeled data doesn't share PDAC training's calibration, so a
@@ -133,7 +135,12 @@ import anndata as ad
 import joblib
 import jenkspy
 from scipy import sparse
-from anndata.io import read_elem, write_elem
+# anndata moved these from .experimental to .io in 0.11; this project runs
+# against both, so import from whichever this environment provides.
+try:
+    from anndata.io import read_elem, write_elem
+except ImportError:                      # anndata < 0.11
+    from anndata.experimental import read_elem, write_elem
 
 CLONOTYPE_COL = "clonotype_id"   # exact required raw-input column name in adata.obs (NOT a clone size)
 
