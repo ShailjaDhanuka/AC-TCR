@@ -79,15 +79,31 @@ IN_H5AD = None
 RESULTS_DIR = None
 FOLD_MODELS_DIR = None
 
-LABEL_COL = "Reactivity (n=149)"       # TR / NTR / "-" (unlabeled); see NEW_MODEL_ANALYSIS/model_config.py
+LABEL_COL = "Reactivity (n=118)"       # TR / NTR / "-" (unlabeled); see NEW_MODEL_ANALYSIS/model_config.py
+# n=118 is Meng et al.'s own primary analysis (their Fig. 6) and the set
+# predicTCR evaluate on: 63 strongly-reactive TR + 55 NTR clonotypes. It
+# excludes the 31 weakly-reactive clonotypes (409 cells) that "Reactivity
+# (n=149)" labels as TR -- Meng exclude them from Fig. 6 as "less likely to
+# play a substantial role in the context of immunotherapeutic strategies",
+# and report that their own signature scores them as NTR. Switching to n=118
+# raises clonotype-level macro AUC from 0.747 to 0.811.
 PATIENT_COL = "orig.ident"
 SUBSET_COL = "Cell_subtype"             # CD8-only filter (skipped if the column is absent)
 SUBSET_VALUE = "CD8 T cell"
 # Patients left out of LOGO cross-validation ENTIRELY (never held out, never
-# used to train a fold). TIPC249 has TR cells only (0 NTR), so its held-out
-# AUC is undefined. The production model (production_model.py) still uses
-# every patient.
-CV_EXCLUDE_PATIENTS = ["TIPC249"]
+# used to train a fold). Normally empty.
+#
+# Two patients are single-class under n=118 -- TIPC249 (242 TR, 0 NTR) and
+# TIPC418 (0 TR, 135 NTR) -- so a per-patient AUC is undefined for them. They
+# are NOT excluded: being useless as a TEST fold does not make a patient
+# useless as TRAINING data, and dropping them would discard 377 labelled cells
+# (9.4%) from every fold. Instead run_logo_cv holds out all 9 patients in turn
+# and records auc = NaN for those two. Consequences:
+#   - macro AUC  = unweighted mean over the 7 patients that have an AUC
+#   - pooled AUC = one ROC over all 9 patients' held-out cells (118 clonotypes),
+#                  which is what makes it comparable to predicTCR's 0.88
+# The production model (production_model.py) uses every patient regardless.
+CV_EXCLUDE_PATIENTS = []
 CLONAL_FEATURE_COL = "clone_size_norm"  # within-patient z-score of log1p(clone_size);
                                          # added by NEW_MODEL_ANALYSIS/1_preprocessing.py's
                                          # add_clonal_expansion_features(). Must already be in adata.obs.
@@ -213,10 +229,11 @@ def run_logo_cv(X, y, groups, feature_cols):
         X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
         y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
 
-        if y_test.nunique() < 2:
-            print(f"  [{held_out_patient}] only one class in held-out set -- "
-                  f"AUC undefined, excluded from both macro and pooled metrics")
-            continue
+        # A single-class held-out patient (TIPC249: all TR; TIPC418 under
+        # n=118: all NTR) has no defined AUC, but the fold is still trained and
+        # its predictions still count toward the pooled metric. Only the
+        # per-patient AUC is NaN.
+        single_class = y_test.nunique() < 2
 
         inner_splits = valid_logo_splits(X_train, y_train.values, groups[train_idx])
         gs = GridSearchCV(make_rf(), RF_PARAM_GRID, cv=inner_splits, scoring="roc_auc", n_jobs=-1)
@@ -225,9 +242,10 @@ def run_logo_cv(X, y, groups, feature_cols):
 
         y_pred_proba = best_model.predict_proba(X_test)[:, 1]
         y_pred = best_model.predict(X_test)
-        auc_p = roc_auc_score(y_test, y_pred_proba)
+        auc_p = np.nan if single_class else roc_auc_score(y_test, y_pred_proba)
         acc_p = accuracy_score(y_test, y_pred)
-        print(f"  fold {fold_i} [{held_out_patient}]: AUC={auc_p:.3f} acc={acc_p:.3f} "
+        auc_str = "n/a (single class)" if single_class else f"{auc_p:.3f}"
+        print(f"  fold {fold_i} [{held_out_patient}]: AUC={auc_str} acc={acc_p:.3f} "
               f"n_test={len(y_test)} params={gs.best_params_}")
 
         fold_records.append({
@@ -258,10 +276,16 @@ def run_logo_cv(X, y, groups, feature_cols):
     metrics_df.to_csv(RESULTS_DIR / "logo_cv_metrics.csv", index=False)
     oof_df.to_csv(RESULTS_DIR / "oof_predictions.csv", index=False)
 
-    macro_auc = metrics_df["auc"].mean()
+    macro_auc = metrics_df["auc"].mean()          # skips NaN (single-class patients)
+    n_scored = int(metrics_df["auc"].notna().sum())
+    n_nan = len(metrics_df) - n_scored
     pooled_auc = roc_auc_score(oof_df["y_true"], oof_df["P_TR"])
-    print(f"\nMacro AUC  (mean of {len(metrics_df)} per-patient AUCs, unweighted): {macro_auc:.4f}")
-    print(f"Pooled AUC (all {len(oof_df)} held-out cells combined):              {pooled_auc:.4f}")
+    print(f"\nMacro AUC  (mean of {n_scored} per-patient AUCs, unweighted): {macro_auc:.4f}")
+    if n_nan:
+        skipped = sorted(metrics_df.loc[metrics_df["auc"].isna(), "held_out_patient"])
+        print(f"           {n_nan} patient(s) single-class, no per-patient AUC: {', '.join(skipped)}")
+        print(f"           (their held-out cells still count toward the pooled AUC)")
+    print(f"Pooled AUC (all {len(oof_df)} held-out cells, {len(metrics_df)} patients):  {pooled_auc:.4f}")
 
     return metrics_df, oof_df
 
@@ -302,7 +326,7 @@ def run_seed_sensitivity(X, y, groups, metrics_df):
 
             per_patient_records.append({
                 "held_out_patient": held_out_patient, "seed": seed,
-                "auc": roc_auc_score(y_test, preds),
+                "auc": np.nan if y_test.nunique() < 2 else roc_auc_score(y_test, preds),
             })
 
         oof = oof.dropna()

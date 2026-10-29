@@ -103,7 +103,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--datasets", nargs="+", default=DATASETS)
     ap.add_argument("--final-dir", default=str(HERE / "final_dataset"))
-    ap.add_argument("--output-dir", default=str(HERE / "inference_results"))
+    ap.add_argument("--output-dir", default=str(HERE / "ucell_activation"))
     ap.add_argument("--subset-col", default="Cell_subtype")
     ap.add_argument("--subset-value", default="CD8 T cell")
     ap.add_argument("--chunk", type=int, default=20000, help="cells per UCell chunk")

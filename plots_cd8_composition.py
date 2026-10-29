@@ -410,8 +410,8 @@ def cells_pdf(pps, path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--final-dir", default=str(HERE / "final_dataset"))
-    ap.add_argument("--results-dir", default=str(HERE / "inference_results"))
-    ap.add_argument("--output-dir", default=str(HERE / "figures" / "composition"))
+    ap.add_argument("--results-dir", default=str(HERE / "inference_results_11gene"))
+    ap.add_argument("--output-dir", default=str(HERE / "figures_11gene" / "composition"))
     a = ap.parse_args()
     out = Path(a.output_dir)
     data_dir = out / "data"

@@ -75,7 +75,8 @@ import pandas as pd
 from anndata.io import read_elem
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from scipy.stats import gaussian_kde, mannwhitneyu, spearmanr, wasserstein_distance
+from scipy.stats import (gaussian_kde, mannwhitneyu, spearmanr, wasserstein_distance,
+                         wilcoxon)
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -304,6 +305,144 @@ def plot_violin_reactive_bystander(df, c):
                  fontsize=11, weight="bold")
     plt.tight_layout()
     c.save(fig, "violin_reactive_bystander")
+
+
+# =============================================================================
+# 2b. violin_reactive_bystander_by_tissue
+# =============================================================================
+# One panel per tissue category, Bystander vs Reactive violins inside each.
+# Samples whose treatment status is unknown are excluded (CAT_ORDER omits
+# "tumour (treatment unknown)").
+#
+# Two tests are annotated per panel:
+#   * paired Wilcoxon signed-rank on PER-PATIENT medians -- the unit of
+#     inference is the patient, so n = patients, not cells. This is the test
+#     the figure's claim actually needs: is activation higher in reactive cells
+#     within the same patient, consistently across patients?
+#   * the pooled cell-level Mann-Whitney, kept for continuity with
+#     violin_reactive_bystander. At 10^4-10^5 cells it returns p ~ 0 for any
+#     effect size, because cells within a patient (and within a clonotype) are
+#     not independent observations -- treat it as descriptive only.
+CAT_ORDER = ["normal", "untreated tumour", "treated tumour"]
+
+
+def _fmt_p(p):
+    if not np.isfinite(p):
+        return "n/a"
+    return "<1e-300" if p <= 0 else f"{p:.1e}"
+
+
+def paired_wilcoxon_by_patient(sub, min_cells=MIN_CLASS_CELLS):
+    """Per-patient median activation, reactive vs bystander, paired signed-rank.
+
+    A patient needs >= min_cells in BOTH classes to contribute a pair. Returns
+    NaNs (and n_pairs) when fewer than 6 pairs survive, which is too few for the
+    signed-rank test to mean anything.
+    """
+    g = (sub.groupby(["Patient", "is_reactive"])[SCORE]
+         .agg(["median", "size"]).unstack("is_reactive"))
+    if g.shape[1] < 4:                       # a class is absent entirely
+        return dict(n_pairs=0, n_higher=np.nan, median_diff=np.nan, W=np.nan,
+                    z=np.nan, p=np.nan)
+    g.columns = [f"{a}_{'R' if b else 'B'}" for a, b in g.columns]
+    g = g.dropna()
+    g = g[(g["size_R"] >= min_cells) & (g["size_B"] >= min_cells)]
+    diff = (g["median_R"] - g["median_B"]).to_numpy()
+    n = len(diff)
+    if n < 6:
+        return dict(n_pairs=n, n_higher=int((diff > 0).sum()) if n else np.nan,
+                    median_diff=float(np.median(diff)) if n else np.nan,
+                    W=np.nan, z=np.nan, p=np.nan)
+    w = wilcoxon(diff, alternative="two-sided", zero_method="wilcox")
+    # scipy switches to the normal approximation above ~25 pairs and the tail
+    # probability can underflow to exactly 0; recompute z so the magnitude is
+    # still reportable.
+    nz = diff[diff != 0]
+    m = len(nz)
+    mu, sd = m * (m + 1) / 4, np.sqrt(m * (m + 1) * (2 * m + 1) / 24)
+    return dict(n_pairs=n, n_higher=int((diff > 0).sum()),
+                median_diff=float(np.median(diff)), W=float(w.statistic),
+                z=float((w.statistic - mu) / sd), p=float(w.pvalue))
+
+
+def plot_violin_reactive_bystander_by_tissue(df, c):
+    cats = [k for k in CAT_ORDER if (df["category"] == k).any()]
+    dropped = int((~df["category"].isin(CAT_ORDER)).sum())
+    if not cats:
+        print("  skipped violin_reactive_bystander_by_tissue (no known tissue category)")
+        return
+
+    fig, axes = plt.subplots(1, len(cats), figsize=(4.4 * len(cats) + 0.8, 6.4),
+                             sharey=True, squeeze=False)
+    rows = []
+    for ax, cat in zip(axes[0], cats):
+        sub = df[df["category"] == cat]
+        b = sub.loc[~sub.is_reactive, SCORE].to_numpy()
+        r = sub.loc[sub.is_reactive, SCORE].to_numpy()
+
+        present = [(0, b, BYSTANDER_COLOR), (1, r, REACTIVE_COLOR)]
+        vals = [v for _, v, _ in present if len(v) > 1 and np.std(v) > 0]
+        posn = [p for p, v, _ in present if len(v) > 1 and np.std(v) > 0]
+        cols = [cl for _, v, cl in present if len(v) > 1 and np.std(v) > 0]
+        if vals:
+            parts = ax.violinplot(vals, positions=posn, showmedians=True, widths=0.8)
+            for pc, col in zip(parts["bodies"], cols):
+                pc.set_facecolor(col)
+                pc.set_alpha(0.65)
+
+        mw_p = np.nan
+        if len(b) and len(r):
+            _, mw_p = mannwhitneyu(r, b, alternative="two-sided")
+        pw = paired_wilcoxon_by_patient(sub)
+
+        med_b = float(np.median(b)) if len(b) else np.nan
+        med_r = float(np.median(r)) if len(r) else np.nan
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels([
+            f"Bystander\n(n={len(b):,})\nmedian {med_b:.4f}" if len(b) else "Bystander\n(n=0)",
+            f"Reactive\n(n={len(r):,})\nmedian {med_r:.4f}" if len(r) else "Reactive\n(n=0)"])
+        ax.set_xlim(-0.75, 1.75)
+        ax.set_title(f"{cat}\n{sub['Patient'].nunique()} patients, "
+                     f"{sub['unit'].nunique()} samples", fontsize=10, weight="bold",
+                     color=CAT_COLOR[cat])
+        # Only the paired Wilcoxon p is drawn. The per-patient fraction and the
+        # pooled Mann-Whitney are still computed and written to the CSV and the
+        # significance table, but not annotated on the figure.
+        dlt = (f"Δ median {med_r - med_b:+.4f}"
+               if np.isfinite(med_b) and np.isfinite(med_r) else "")
+        sub_t = (f"{dlt}   paired Wilcoxon p={_fmt_p(pw['p'])}" if pw["n_pairs"] >= 6
+                 else f"{dlt}   paired Wilcoxon: {pw['n_pairs']} pairs, too few")
+        ax.set_xlabel(sub_t, fontsize=9)
+        if np.isfinite(med_b) and np.isfinite(med_r):
+            top = max(np.max(b) if len(b) else 0, np.max(r) if len(r) else 0)
+            yb = top * 1.02
+            ax.plot([0, 0, 1, 1], [yb, yb * 1.015, yb * 1.015, yb], color="black", lw=1)
+            lab = stars(pw["p"]) if np.isfinite(pw["p"]) else ""
+            ax.text(0.5, yb * 1.02, lab or "ns", ha="center", va="bottom", fontsize=12)
+
+        rows.append(dict(category=cat, n_patients=sub["Patient"].nunique(),
+                         n_samples=sub["unit"].nunique(),
+                         n_bystander=len(b), n_reactive=len(r),
+                         median_bystander=med_b, median_reactive=med_r,
+                         median_difference=med_r - med_b,
+                         mannwhitney_pooled_p=mw_p, **{f"paired_{k}": v for k, v in pw.items()}))
+        c.test("violin_reactive_bystander_by_tissue",
+               "paired Wilcoxon signed-rank (per-patient medians)", "W",
+               pw["W"], pw["p"], pw["n_pairs"], note=cat)
+        c.test("violin_reactive_bystander_by_tissue",
+               "Mann-Whitney U (pooled cells, not independent)", "p-only",
+               np.nan, mw_p, len(sub), note=cat)
+
+    axes[0][0].set_ylabel("Activation score")
+    note = "test: paired Wilcoxon signed-rank on per-patient medians (unit = patient)"
+    if dropped:
+        note += f"; {dropped:,} cells of unknown treatment status excluded"
+    fig.suptitle(f"{c.label}: activation score by classifier call, split by tissue",
+                 fontsize=12, weight="bold")
+    fig.text(0.5, 0.005, note, ha="center", fontsize=8, color="#555555")
+    plt.tight_layout(rect=(0, 0.03, 1, 0.97))
+    c.save(fig, "violin_reactive_bystander_by_tissue")
+    c.csv(pd.DataFrame(rows), "violin_reactive_bystander_by_tissue")
 
 
 # =============================================================================
@@ -812,6 +951,7 @@ def run_dataset(key, a):
     genes = read_genes(key, a, df["cell_id"].astype(str).tolist())
     plot_gene_dotplot(df, genes, c)
     plot_violin_reactive_bystander(df, c)
+    plot_violin_reactive_bystander_by_tissue(df, c)
     dfi = df[df.unit.isin(inc_units)]
     plot_activation_distribution(df, ut, c)
     plot_binned_quartile_violin(dfi, ut, c)
@@ -842,9 +982,9 @@ def run_dataset(key, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--datasets", nargs="+", default=list(DATASETS), choices=list(DATASETS))
-    ap.add_argument("--results-dir", default=str(HERE / "inference_results"))
+    ap.add_argument("--results-dir", default=str(HERE / "inference_results_11gene"))
     ap.add_argument("--final-dir", default=str(HERE / "final_dataset"))
-    ap.add_argument("--output-dir", default=str(HERE / "figures" / "activation"))
+    ap.add_argument("--output-dir", default=str(HERE / "figures_11gene" / "activation"))
     a = ap.parse_args()
     for key in a.datasets:
         run_dataset(key, a)

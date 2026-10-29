@@ -1,9 +1,29 @@
 """
 inference.py
 
-Applies the saved modified11genes Random Forest production model
-(manuscript/results/production/random_forest_production.joblib) to a new,
-unlabeled AnnData and classifies each cell as "Reactive" or "Bystander".
+Applies a saved production model bundle to a new, unlabeled AnnData and
+classifies each cell as "Reactive" or "Bystander".
+
+WHICH FEATURES ARE USED IS READ OFF THE BUNDLE, not chosen here. A bundle
+whose feature_cols include 'clone_size_norm' (the 12-feature panel) gets that
+feature built from the raw clonotype assignment; an 11-gene bundle is handed
+gene expression only and never sees a clonal column.
+
+THE SHIPPED MODEL is results/production_final/elasticnet_lr_production_11gene
+.joblib -- elastic net, 11 genes, fit on all 9 PDAC patients. The 12-feature
+models were retired: seven of this project's eight datasets have no TCR, so
+the feature cannot be computed for them, and at clonotype level it buys
+nothing even where it can (pooled AUC 0.783 with it, 0.814 without).
+
+That distinction matters: the 12-feature Random Forest puts 41.9% of its Gini
+importance on clone_size_norm, and five of this project's six external
+datasets have no TCR/VDJ data at all. Imputing a constant 0.0 there does not
+merely add noise -- every tree routes every cell down its "average clone size"
+branch, so the scores collapse toward one point. For data without TCR, use an
+11-gene bundle, which the ablation shows costs nothing at clonotype level
+(RF macro 0.811 -> 0.816). --no_clonal_expansion against a 12-feature bundle
+is therefore an error now, not a warning; --force-impute-clonal overrides it
+if you really want to reproduce the old behaviour.
 
 Required input (AnnData):
   - .var_names must contain all 11 modified11genes panel genes, log-normalized
@@ -295,36 +315,84 @@ def build_clonal_feature(adata: ad.AnnData, patient_col: str, allow_missing_clon
 # 4. Scoring
 # =============================================================================
 def build_feature_matrix(adata: ad.AnnData, panel: list, patient_col: str,
-                          allow_missing_clonal: bool) -> pd.DataFrame:
+                          allow_missing_clonal: bool,
+                          need_clonal: bool = True) -> tuple:
+    """Returns (X, clone_norm). X carries the clonal column only when
+    need_clonal -- i.e. only when the bundle was trained with it.
+
+    clone_norm is returned either way: when the input has clonotype data it is
+    a real within-patient z-score and worth keeping in the output CSV as a
+    diagnostic (it is how you check clonal coverage per dataset), and when the
+    input has none it is all-NaN. An 11-gene bundle therefore reports clonal
+    coverage without that coverage touching its predictions."""
     Xraw = adata[:, panel].X
     if sparse.issparse(Xraw):
         Xraw = Xraw.toarray()
     X = pd.DataFrame(np.asarray(Xraw), index=adata.obs_names, columns=panel)
     check_expression_scale(X.values)
 
-    clone_norm = build_clonal_feature(adata, patient_col, allow_missing_clonal)
-    X[CLONAL_FEATURE_COL] = clone_norm.values
-    return X
+    if need_clonal:
+        clone_norm = build_clonal_feature(adata, patient_col, allow_missing_clonal)
+        X[CLONAL_FEATURE_COL] = clone_norm.values
+        return X, clone_norm
+
+    if CLONOTYPE_COL in adata.obs.columns:
+        # Diagnostic only -- computed, reported, and deliberately NOT added to X.
+        clone_norm = build_clonal_feature(adata, patient_col, allow_missing_clonal)
+        print(f"NOTE: this bundle is gene-expression only, so clone_size_norm is reported as a "
+              f"diagnostic but NOT used for scoring "
+              f"({int(adata.obs[CLONOTYPE_COL].notna().sum()):,} of {adata.n_obs:,} cells have a "
+              f"clonotype).")
+    else:
+        clone_norm = pd.Series(np.nan, index=adata.obs_names)
+        print(f"NOTE: no '{CLONOTYPE_COL}' column, and this bundle does not need one "
+              f"(gene-expression only) -- clone_size_norm reported as NaN.")
+    return X, clone_norm
 
 
-def score(adata: ad.AnnData, patient_col: str, model_path, allow_missing_clonal: bool = False):
-    """Returns (p_tr, X) -- X is the exact feature matrix handed to the
-    model, kept around so callers can also expose clone_size_norm (a
-    useful diagnostic column, not just an internal intermediate) without
-    recomputing it. model_path: path to the production .joblib bundle
-    (train it yourself with production_model.py, or download the
-    published weights -- see README)."""
+def score(adata: ad.AnnData, patient_col: str, model_path, allow_missing_clonal: bool = False,
+          force_impute_clonal: bool = False):
+    """Returns (p_tr, clone_norm, bundle). The bundle is loaded FIRST, because
+    its feature_cols decide whether the clonal feature is built at all --
+    see the module docstring. clone_norm comes back separately so callers can
+    report it whether or not the model used it.
+
+    model_path: a production .joblib (production_model.py for the 12-feature
+    panel, production_models_11gene.py for the transferable 11-gene arms, or
+    the published weights -- see README)."""
     check_non_empty(adata)
     check_obs_names_unique(adata)
     validate_patient_col(adata, patient_col)
     panel = validate_genes(adata)
 
-    X = build_feature_matrix(adata, panel, patient_col, allow_missing_clonal)
-
     bundle = joblib.load(model_path)
-    X = X[bundle["feature_cols"]]  # enforce exact training column order
+    feature_cols = bundle["feature_cols"]
+    need_clonal = CLONAL_FEATURE_COL in feature_cols
+    arm = bundle.get("arm", "random_forest")
+    print(f"Model: {arm}, {len(feature_cols)} features, "
+          f"clonal feature {'USED' if need_clonal else 'not used'}")
+
+    # The silent failure this guard exists to stop: a 12-feature model handed a
+    # constant for the feature it leans on hardest. Refuse by default.
+    if need_clonal and CLONOTYPE_COL not in adata.obs.columns and allow_missing_clonal \
+            and not force_impute_clonal:
+        raise InferenceInputError(
+            f"this bundle was trained WITH '{CLONAL_FEATURE_COL}' "
+            f"({len(feature_cols)} features) but the input has no '{CLONOTYPE_COL}' column, so "
+            f"that feature would be imputed to a constant 0.0 for all {adata.n_obs:,} cells.\n"
+            f"In the 12-feature Random Forest this feature carries 41.9% of the Gini importance, "
+            f"so a constant does not degrade the model gracefully -- every tree routes every cell "
+            f"down the same branch and the scores collapse toward one point.\n"
+            f"Use an 11-gene bundle instead (results/production_11gene/<arm>_production_11gene.joblib, "
+            f"built by production_models_11gene.py); the ablation shows it costs nothing at "
+            f"clonotype level. To override anyway, pass --force-impute-clonal."
+        )
+
+    X, clone_norm = build_feature_matrix(adata, panel, patient_col, allow_missing_clonal,
+                                         need_clonal=need_clonal)
+    X = X[feature_cols]  # enforce exact training column order
     p_tr = bundle["model"].predict_proba(X)[:, 1]
-    return p_tr, X
+    return p_tr, clone_norm, bundle
 
 
 # =============================================================================
@@ -353,14 +421,15 @@ def fj_calls(p_tr: np.ndarray):
 # 6. Orchestration
 # =============================================================================
 def run_inference(adata: ad.AnnData, model_path, patient_col: str = "orig.ident",
-                   allow_missing_clonal: bool = False):
-    p_tr, X = score(adata, patient_col, model_path, allow_missing_clonal)
+                   allow_missing_clonal: bool = False, force_impute_clonal: bool = False):
+    p_tr, clone_norm, bundle = score(adata, patient_col, model_path, allow_missing_clonal,
+                                     force_impute_clonal)
     calls, threshold = fj_calls(p_tr)
 
     adata_out = adata.copy()
     adata_out.obs["P_TR"] = p_tr
     adata_out.obs["reactivity_call"] = calls.values
-    adata_out.obs["clone_size_norm"] = X[CLONAL_FEATURE_COL].values
+    adata_out.obs["clone_size_norm"] = clone_norm.values
 
     n_reactive = int((calls == "Reactive").sum())
     n_bystander = int((calls == "Bystander").sum())
@@ -377,7 +446,10 @@ def run_inference(adata: ad.AnnData, model_path, patient_col: str = "orig.ident"
     print(per_patient.round(3).to_string())
 
     summary = {"threshold": threshold, "n_reactive": n_reactive, "n_bystander": n_bystander,
-               "per_patient_reactive_fraction": per_patient}
+               "per_patient_reactive_fraction": per_patient,
+               "arm": bundle.get("arm", "random_forest"),
+               "n_features": len(bundle["feature_cols"]),
+               "used_clonal_feature": CLONAL_FEATURE_COL in bundle["feature_cols"]}
     return adata_out, summary
 
 
@@ -478,7 +550,8 @@ def score_one(input_path, args, out_dir):
         print(f"clonotypes from {args.clonotype_csv}: {adata.obs[CLONOTYPE_COL].notna().sum():,} of "
               f"{adata.n_obs:,} cells have one")
     adata_out, summary = run_inference(adata, model_path=args.model_path, patient_col=args.patient_col,
-                                       allow_missing_clonal=args.no_clonal_expansion)
+                                       allow_missing_clonal=args.no_clonal_expansion,
+                                       force_impute_clonal=args.force_impute_clonal)
     stem = input_path.stem
     multi = len(args.input) > 1
     csv_path = (Path(args.output_csv) if (args.output_csv and not multi)
@@ -500,6 +573,9 @@ def score_one(input_path, args, out_dir):
     pp.insert(0, "input", input_path.name)
     pp["fj_threshold"] = summary["threshold"]
     pp["n_scored_total"] = adata_out.n_obs
+    pp["arm"] = summary["arm"]
+    pp["n_features"] = summary["n_features"]
+    pp["used_clonal_feature"] = summary["used_clonal_feature"]
     pp.to_csv(out_dir / f"{stem}_inference_summary.csv", index=False)
 
     if args.output and not multi:
@@ -515,8 +591,9 @@ def score_one(input_path, args, out_dir):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Score CD8 T cells in one or more AnnData files with the modified11genes Random "
-                    "Forest production model and classify them as Reactive/Bystander.",
+        description="Score CD8 T cells in one or more AnnData files with a saved production "
+                    "model bundle and classify them as Reactive/Bystander. The bundle's own "
+                    "feature_cols decide whether the clonal feature is used.",
         epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input", required=True, nargs="+",
                         help="One or more .h5ad files (e.g. final_dataset/*/*_allcells_final.h5ad). "
@@ -535,7 +612,12 @@ def main():
     parser.add_argument("--no-subset", action="store_true",
                         help="score every cell (only for inputs that are already CD8-only)")
     parser.add_argument("--no_clonal_expansion", action="store_true",
-                        help="Proceed even if 'clonotype_id' is missing (imputes clone_size_norm=0.0)")
+                        help="Proceed even if 'clonotype_id' is missing. Harmless for an 11-gene "
+                             "bundle (which never uses the feature); an ERROR for a 12-feature "
+                             "bundle unless --force-impute-clonal is also given")
+    parser.add_argument("--force-impute-clonal", action="store_true",
+                        help="Override the guard and impute clone_size_norm=0.0 into a bundle that "
+                             "was trained with it. Not recommended -- see the module docstring")
     parser.add_argument("--clonotype-csv", default=None,
                         help="CSV with cell_id, clonotype_id (e.g. from add_pancancer_clonotypes.py); "
                              "used when the .h5ad itself has no clonotype_id column")

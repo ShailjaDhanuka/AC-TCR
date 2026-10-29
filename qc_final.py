@@ -357,7 +357,7 @@ def run_dataset(name):
     oo = o.assign(_cd8=lab["Cell_subtype"].eq("CD8 T cell"), _cd4=lab["Cell_subtype"].eq("CD4 T cell"),
                   _mal=lab["Celltype"].eq("Malignant"))
     if name == "pdac_training":
-        t = o["Reactivity (n=149)"].astype(str)
+        t = o["Reactivity (n=118)"].astype(str)
         oo = oo.assign(_tr=t.eq("TR"), _ntr=t.eq("NTR"))
     g = oo.groupby("Sample", observed=True)
     agg = dict(Dataset=("Dataset", "first"), Patient=("Patient", "first"),

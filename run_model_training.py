@@ -1,4 +1,11 @@
 """
+SUPERSEDED for production -- run_model_training.py drives the 12-FEATURE
+pipeline (training.py keeps clone_size_norm by default).
+
+For the shipped model use production_models_11gene.py; for the 11-gene LOGO-CV
+comparison use model_comparison_clonotype.py. Kept so the 12-feature run stays
+reproducible.
+
 run_model_training.py
 
 One command for the whole model-production step on the PDAC training set
@@ -27,9 +34,10 @@ Usage (from MANUSCRIPT/; every path can be changed on the command line):
   python run_model_training.py --dry-run          # show what would run, do nothing
 
 Column options (passed through to training.py / production_model.py):
-  --label-col "Reactivity (n=149)"  --patient-col orig.ident  --clonal-col clone_size_norm
+  --label-col "Reactivity (n=118)"  --patient-col orig.ident  --clonal-col clone_size_norm
   --subset-col Cell_subtype  --subset-value "CD8 T cell"
-  --cv-exclude-patients TIPC249   (left out of LOGO-CV only; production uses all patients)
+  --cv-exclude-patients ""        (none by default; single-class patients are held out
+                                   but get auc=NaN, see training.py CV_EXCLUDE_PATIENTS)
 """
 
 import argparse
@@ -70,7 +78,7 @@ def main():
                     help="training AnnData: log-normalised CD8 T cells with TR/NTR labels")
     ap.add_argument("--results-dir", default=str(HERE / "results"),
                     help="where CV results go; the model goes to <results-dir>/production")
-    ap.add_argument("--figures-dir", default=str(HERE / "figures" / "training"))
+    ap.add_argument("--figures-dir", default=str(HERE / "figures_11gene" / "training"))
     ap.add_argument("--archive-dir", default=str(HERE / "to_delete_later" / "old_model_results"),
                     help="existing results/figures are moved here first (timestamped)")
     ap.add_argument("--no-archive", action="store_true", help="do not move existing results first")
@@ -78,12 +86,12 @@ def main():
                     help="skip training.py (LOGO-CV); only fit the production model and plot "
                          "(plots then need CV results already in --results-dir)")
     ap.add_argument("--dry-run", action="store_true", help="print the steps without running them")
-    ap.add_argument("--label-col", default="Reactivity (n=149)")
+    ap.add_argument("--label-col", default="Reactivity (n=118)")
     ap.add_argument("--patient-col", default="orig.ident")
     ap.add_argument("--clonal-col", default="clone_size_norm")
     ap.add_argument("--subset-col", default="Cell_subtype")
     ap.add_argument("--subset-value", default="CD8 T cell")
-    ap.add_argument("--cv-exclude-patients", default="TIPC249",
+    ap.add_argument("--cv-exclude-patients", default="",
                     help="patients left out of LOGO-CV entirely (production uses all); '' for none")
     a = ap.parse_args()
 

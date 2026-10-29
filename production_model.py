@@ -1,4 +1,13 @@
 """
+SUPERSEDED -- builds the 12-FEATURE Random Forest (11 genes + clone_size_norm).
+
+The shipped model is now the 11-gene elastic net, built by
+production_models_11gene.py into results/production_final/. Seven of this
+project's eight datasets have no TCR, so clone_size_norm cannot be computed
+for them, and at clonotype level the feature buys nothing even where it can
+(pooled AUC 0.783 with it, 0.814 without). Kept so the 12-feature run stays
+reproducible; do not use it for new results.
+
 production_model.py
 
 Trains the FINAL, deployable Random Forest for the "modified11genes"

@@ -97,6 +97,11 @@ def _draw_per_patient_roc(ax, oof_df):
     per_patient_auc = []
     for i, patient in enumerate(patients):
         sub = oof_df[oof_df["held_out_patient"] == patient]
+        # Single-class held-out patients (TIPC249: all TR; TIPC418 under
+        # n=118: all NTR) have no ROC curve and no AUC. They are omitted here
+        # and from the macro mean, but their cells remain in the pooled ROC.
+        if sub["y_true"].nunique() < 2:
+            continue
         fpr, tpr, _ = roc_curve(sub["y_true"], sub["P_TR"])
         auc_p = roc_auc_score(sub["y_true"], sub["P_TR"])
         per_patient_auc.append(auc_p)
@@ -150,8 +155,14 @@ def plot_roc_macro_vs_pooled(oof_df):
 # Per-patient AUC summary
 # =============================================================================
 def plot_per_patient_auc_summary(metrics_df):
-    df = metrics_df.sort_values("auc").reset_index(drop=True)
+    # Single-class patients have auc = NaN (no per-patient AUC exists); they
+    # are not plotted and not in the macro mean.
+    n_dropped = int(metrics_df["auc"].isna().sum())
+    df = (metrics_df.dropna(subset=["auc"])
+          .sort_values("auc").reset_index(drop=True))
     macro_auc = df["auc"].mean()
+    if n_dropped:
+        print(f"  per_patient_auc_summary: {n_dropped} single-class patient(s) omitted")
 
     fig, ax = plt.subplots(figsize=(7, 5))
     y_pos = np.arange(len(df))
@@ -181,6 +192,11 @@ def plot_per_patient_auc_summary(metrics_df):
 def _macro_confusion(oof_df, threshold=0.5):
     mats = []
     for _, sub in oof_df.groupby("held_out_patient"):
+        # normalize="true" divides by the row total, so a single-class patient
+        # contributes a NaN row and would poison the mean. Skipped, to match
+        # the macro AUC, which is also over the both-class patients only.
+        if sub["y_true"].nunique() < 2:
+            continue
         y_pred = (sub["P_TR"] >= threshold).astype(int)
         mats.append(confusion_matrix(sub["y_true"], y_pred, labels=[0, 1], normalize="true"))
     return np.mean(mats, axis=0)
@@ -240,6 +256,8 @@ def plot_confusion_matrix_macro_vs_pooled(oof_df):
 # Per-patient seed sensitivity (no pooling concern -- already patient-level)
 # =============================================================================
 def plot_per_patient_seed_sensitivity(seed_patient_df):
+    # Single-class patients have auc = NaN at every seed -- nothing to plot.
+    seed_patient_df = seed_patient_df.dropna(subset=["auc"])
     patient_order = (seed_patient_df.groupby("held_out_patient")["auc"].mean()
                       .sort_values().index.tolist())
     fig, ax = plt.subplots(figsize=(9, 5.5))

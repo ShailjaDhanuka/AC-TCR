@@ -107,3 +107,77 @@ is written by training and is not committed to this repository.
 threshold fitted on that dataset's own `P_TR` distribution, so the Reactive
 fraction is relative within a dataset and is not directly comparable between
 datasets.
+
+## Transferring to data without TCR: the 11-gene panel
+
+Five of the six external datasets (`breast_bassez`, `breast_wu`,
+`colorectal_pelka`, `hcc_sharma`, `kidney_krishna`) carry no TCR/VDJ data at
+all, so `clone_size_norm` cannot be computed for them. Only
+`pancancer_zheng` has it, for 92,883 of its 101,692 CD8 cells (91.3%).
+
+`clone_size_norm` is not a minor feature: it carries **41.9% of the Gini
+importance** in the 12-feature production Random Forest. Imputing a constant
+`0.0` for it — which is what `inference.py` originally did — does not degrade
+the model gracefully. Every tree routes every cell down its "average clone
+size" branch, so the scores compress toward a single point rather than merely
+getting noisier.
+
+`ablation_clonal_feature.py` measures the alternative: a model that never had
+the feature.
+
+| arm | clonotype AUC (macro) | clonotype AUC (pooled) | cell AUC (pooled) |
+|---|---|---|---|
+| elastic net, 12 features | 0.829 | 0.783 | 0.796 |
+| elastic net, 11 genes | 0.814 | **0.814** | 0.756 |
+| Random forest, 12 features | 0.811 | 0.797 | 0.879 |
+| Random forest, 11 genes | **0.816** | **0.812** | 0.763 |
+| XGBoost, 12 features | 0.779 | 0.756 | 0.813 |
+| XGBoost, 11 genes | 0.771 | **0.808** | 0.746 |
+
+Dropping the feature costs nothing at **clonotype level** — the unit that is
+reported, and the only unit comparable to predicTCR — and improves pooled AUC
+for all three arms. The cost lands at **cell level**, heaviest for the Random
+Forest (−0.116). The cause is mechanical: `clone_size_norm` is constant
+*within* a clonotype, so at cell level it hands every cell of a large clone
+the same confident push, and large reactive clones contribute hundreds of
+cells each. It was inflating a metric whose unit is already pseudo-replicated
+(3,990 cells carry only 118 independent labels). The Random Forest's headline
+0.879 cell-level AUC was substantially clone size amplified by that
+replication.
+
+The Random Forest's worst held-out patient also improves from AUC 0.306 to
+0.467, and its per-patient SD falls from 0.256 to 0.218 — its one
+below-chance patient was partly a clonal-feature artefact.
+
+So external inference uses **11-gene models**, applied uniformly to all six
+datasets so the numbers are comparable across datasets as well as across
+learners. `inference.py` now reads the feature set off the bundle and
+**refuses** to impute a constant into a bundle trained with the clonal
+feature (`--force-impute-clonal` overrides).
+
+| step | script | what it does |
+|---|---|---|
+| 2b | `ablation_clonal_feature.py` | Measures what `clone_size_norm` buys, per arm, at both units → `results/ablation_clonal/` |
+| 2c | `production_models_11gene.py` | Trains the deployable 11-gene elastic-net / Random Forest / XGBoost models on all 9 PDAC patients → `results/production_11gene/` |
+| 3b | `run_external_inference.py` | Scores all 6 external datasets with all 3 arms, joins UCell activation, rebuilds the activation and composition figures per arm |
+| 3c | `plots_external_concordance.py` | Cross-model agreement on the unlabelled external data, and the label-free activation check |
+
+```bash
+python ablation_clonal_feature.py
+python production_models_11gene.py
+python activation_ucell.py            # once only -- UCell is model-independent
+python run_external_inference.py
+python plots_external_concordance.py
+```
+
+`run_external_inference.py` writes to `inference_results_11gene/<arm>/<dataset>/`
+and `figures_11gene/<arm>/{activation,composition}/`; the original
+single-model `inference_results/` and `figures/` trees are left untouched.
+
+UCell activation scores are **not** recomputed per arm. UCell ranks the
+12-gene activation signature against the full transcriptome per cell, from
+expression alone — it never sees a model, a `P_TR` or a call, so the same
+per-cell score is valid for every arm. What changes per arm is only which
+cells are called Reactive, i.e. how those identical scores get grouped. This
+is also what makes the activation check in
+`plots_external_concordance.py` non-circular.

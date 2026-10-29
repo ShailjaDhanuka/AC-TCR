@@ -1,0 +1,4 @@
+arm,n_features,best_params,cv_auc_at_selection,in_sample_auc,in_sample_acc,n_train_cells,sklearn_version
+elasticnet_lr,11,"{""clf__C"": ""0.01"", ""clf__l1_ratio"": ""0.1""}",0.7627691981971342,0.887799666654135,0.8150375939849624,3990,1.7.2
+random_forest,11,"{""max_depth"": ""4"", ""n_estimators"": ""500""}",0.7459679819793584,0.9032148242832854,0.8358395989974937,3990,1.7.2
+xgboost,11,"{""learning_rate"": ""0.05"", ""max_depth"": ""2"", ""n_estimators"": ""200"", ""subsample"": ""1.0""}",0.7510913332221268,0.9169633831263498,0.8451127819548873,3990,1.7.2

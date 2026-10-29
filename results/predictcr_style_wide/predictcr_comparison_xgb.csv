@@ -1,0 +1,10 @@
+patient,our_n_clonotypes,predicTCR_n_clonotypes,our_auc,predicTCR_auc,our_gmean,in_predictcr_fig3d,auc_difference
+TIPC249,6,,,,,False,
+TIPC262,17,17.0,0.944444,0.89,0.707107,True,0.054444
+TIPC282,13,13.0,0.725,0.98,0.591608,True,-0.255
+TIPC301,15,15.0,0.361111,0.61,0.288675,True,-0.248889
+TIPC309,34,34.0,0.89011,1.0,0.592999,True,-0.10989
+TIPC413,5,5.0,1.0,0.67,0.57735,True,0.33
+TIPC416,8,8.0,0.8,0.53,0.632456,True,0.27
+TIPC418,8,,,,,False,
+TIPC432,12,12.0,0.851852,0.89,0.7698,True,-0.038148
