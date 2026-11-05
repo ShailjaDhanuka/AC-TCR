@@ -1,6 +1,0 @@
-metric,value
-clonotype score AUC,0.853968253968254
-clone size alone AUC,0.4067821067821068
-within-patient z of log size AUC,0.3453102453102453
-"corr(score, log size)",-0.16201237325942724
-AUC with log size partialled out,0.8525252525252525

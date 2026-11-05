@@ -1,2 +1,0 @@
-arm,n_features,best_params,cv_auc_at_selection,in_sample_auc,in_sample_acc,n_train_cells,sklearn_version
-elasticnet_lr,11,"{""clf__C"": ""0.01"", ""clf__l1_ratio"": ""0.1""}",0.7627691981971342,0.887799666654135,0.8150375939849624,3990,1.5.1
