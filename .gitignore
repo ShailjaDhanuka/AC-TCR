@@ -13,6 +13,13 @@
 *.tar
 *.gz
 
+# ...except the shipped model. It is 1.3 MB, and without it nobody can score
+# anything from a fresh clone without first obtaining the training data.
+!models/random_forest_11gene.joblib
+
+# Per-fold models are a by-product of cross-validation, not a deliverable.
+results/training/fold_models/
+
 # Python
 __pycache__/
 *.pyc
@@ -66,3 +73,19 @@ build_final_dataset.py
 figures_11gene/
 inference_results_11gene/
 ucell_activation/
+
+# Per-cell tables from the current pipeline. Regenerable in minutes from the
+# .h5ad plus the shipped model, and they dominate the repo size (the
+# pan-cancer trio alone is ~75 MB). The metric tables, summaries and figures
+# that back the reported numbers ARE tracked.
+results/scoring/**/*_cell_scores.csv
+results/classification/**/*_cell_calls.csv
+
+# figures/scored/ is the join of calls to UCell scores -- a staging table for
+# the plotting modules, not an output. plotting_results.py rebuilds it.
+figures/scored/
+
+# Large per-cell plot backing data (KDEs, ridgelines) -- the PNG is the
+# deliverable; these regenerate with it.
+figures/**/data/per_donor_kde_*.csv
+figures/**/data/per_patient_ridgeline_*.csv
