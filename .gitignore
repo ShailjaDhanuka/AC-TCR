@@ -50,6 +50,9 @@ to_delete_later/**/*values_production.csv
 to_delete_later/**/*values_heldout.csv
 to_delete_later/**/comparison_vs_new_model_analysis.csv
 to_delete_later/gse315928_pooledFJ_calls.csv
+
+# kept local on purpose -- not for the public repo
+to_delete_later/results.html
 node_modules/
 final_dataset/
 
