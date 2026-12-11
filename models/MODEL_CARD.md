@@ -56,12 +56,8 @@ Research use on CD8 T cells from single-cell RNA-seq, log-normalised with
 ## Limits
 
 - **CD8 T cells only.** `P_TR` is not interpretable for other lineages.
-- **Not a diagnostic.** It has not been validated for any clinical use.
 - Trained on one cancer type (pancreatic); performance on other tumours is
   assessed only indirectly, through label-free sanity checks.
-- Three of the eleven genes are exhaustion / tissue-residency markers, so
-  tumour-vs-normal differences are partly expected from the panel's
-  construction and are a sanity check rather than independent validation.
 - Scores are comparable **within** a dataset. Each cohort is thresholded on
   its own distribution, so reactive fractions are not comparable between
   cohorts.

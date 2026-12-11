@@ -75,6 +75,12 @@ composition figures.
 
 ## Quick start
 
+> **`.X` must be log-normalised** — `sc.pp.normalize_total(adata, target_sum=1e4)`
+> then `sc.pp.log1p(adata)`. That is the scale the model was fitted on, and it
+> is the one assumption that cannot be checked reliably: raw counts and
+> un-logged data are warned about, but data on a *plausible* wrong scale is
+> scored as if it were right. See [Input requirements](#input-requirements).
+
 ```bash
 # score a dataset that has no TCR data
 python scoring.py --input your_data.h5ad --output-dir results/scoring/mine \

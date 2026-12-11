@@ -295,9 +295,12 @@ def fit_production(X, y, groups, feature_cols, model_out, results_dir):
 # ---------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(
-        description="Train and cross-validate the 11-gene random forest.",
+        description="Train and cross-validate the 11-gene random forest. The "
+                    "input .X must be LOG-NORMALISED (normalize_total + log1p).",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    ap.add_argument("--input-h5ad", required=True)
+    ap.add_argument("--input-h5ad", required=True,
+                    help="training .h5ad. .X must be log-normalised "
+                         "(normalize_total + log1p)")
     ap.add_argument("--results-dir", default=str(HERE / "results" / "training"))
     ap.add_argument("--model-out", default=str(HERE / "models" / "random_forest_11gene.joblib"))
     ap.add_argument("--label-col", default=LABEL_COL)

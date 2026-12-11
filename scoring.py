@@ -122,9 +122,13 @@ def score_one(path: Path, args) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Score cells with the 11-gene random forest.",
+        description="Score cells with the 11-gene random forest. .X must be "
+                    "LOG-NORMALISED (normalize_total + log1p) -- the scale the "
+                    "model was fitted on.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    ap.add_argument("--input", required=True, nargs="+", help=".h5ad file(s) to score")
+    ap.add_argument("--input", required=True, nargs="+",
+                    help=".h5ad file(s) to score. .X must be log-normalised "
+                         "(%s), with all 11 panel genes in .var_names" % "normalize_total + log1p")
     ap.add_argument("--output-dir", required=True)
     ap.add_argument("--model-path", default=str(DEFAULT_MODEL))
     ap.add_argument("--patient-col", default="Patient")
