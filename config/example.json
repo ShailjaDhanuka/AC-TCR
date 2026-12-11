@@ -1,0 +1,13 @@
+{
+  "_comment": "Config for the synthetic example cohort. Everything not named here falls back to actcr.config.DEFAULTS, which is why this file is short: make_example_dataset.py writes the same canonical column names and category values as the published cohorts. Point your own data at a copy of this file and override whatever differs. Run `python -m actcr.config` to print every available key.",
+  "datasets": [
+    {
+      "key": "example",
+      "label": "Example (synthetic)",
+      "color": "#4d4d4d",
+      "marker": "o",
+      "composition": true,
+      "activation": true
+    }
+  ]
+}

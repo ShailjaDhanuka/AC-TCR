@@ -77,27 +77,43 @@ from matplotlib.patches import Patch, Rectangle
 from matplotlib.transforms import blended_transform_factory
 from scipy.stats import spearmanr
 
+from . import config as _config
+
 # this module lives in actcr/, so the project root is one level up
 HERE = Path(__file__).resolve().parent.parent
 
-MIN_CD8 = 20
-WINDOW = 4
-N_BINS = 8
-MIN_FOR_BINS = 24
-BASELINE_MAX_REACTIVE = 0.5          # reviewer: baseline = samples with reactive fraction 0..0.5
-CD8_YMAX = 0.8                       # left (CD8 fraction) axis of the per-dataset figures
-CD8_BLUE = "#2a78d6"
-CAT_COLOR = {"normal": "#1e8449", "untreated tumour": "#c0392b", "treated tumour": "#7d3c98",
-             "tumour (treatment unknown)": "#7f7f7f"}
-IMMUNE = {"T cell", "NK cell", "ILC", "B cell", "Plasma cell", "Myeloid", "Mast cell"}
-# validated all-pairs (dataviz validator); marker + end label are the secondary encoding
-DATASETS = [
-    dict(key="colorectal_pelka", label="Colorectal (Pelka)", color="#2a78d6", marker="o"),
-    dict(key="breast_wu", label="Breast (Wu)", color="#eda100", marker="s"),
-    dict(key="breast_bassez", label="Breast (Bassez)", color="#4a3aa7", marker="^"),
-    dict(key="kidney_krishna", label="Kidney (Krishna)", color="#008300", marker="D"),
-    dict(key="hcc_sharma", label="HCC (Sharma)", color="#e34948", marker="v"),
-]
+# Settings. Initialised from actcr.config.DEFAULTS and rebound by apply() when
+# a --config file is given, so the plotting code below reads plain names.
+COLS = VALS = THRESH = STYLE = None
+MIN_CD8 = WINDOW = N_BINS = MIN_FOR_BINS = BASELINE_MAX_REACTIVE = None
+CD8_YMAX = CD8_BLUE = CAT_COLOR = IMMUNE = DATASETS = None
+
+
+def apply(cfg):
+    """Bind this module's settings from a config dict (see actcr/config.py)."""
+    global COLS, VALS, THRESH, STYLE, MIN_CD8, WINDOW, N_BINS, MIN_FOR_BINS
+    global BASELINE_MAX_REACTIVE, CD8_YMAX, CD8_BLUE, CAT_COLOR, IMMUNE, DATASETS
+    COLS, VALS = cfg["columns"], cfg["values"]
+    THRESH, STYLE = cfg["thresholds"], cfg["style"]
+    MIN_CD8, WINDOW = THRESH["min_cd8"], THRESH["window"]
+    N_BINS = THRESH["n_bins_composition"]
+    MIN_FOR_BINS = THRESH["min_for_bins"]
+    BASELINE_MAX_REACTIVE = THRESH["baseline_max_reactive"]
+    CD8_YMAX, CD8_BLUE = STYLE["cd8_ymax"], STYLE["cd8_color"]
+    CAT_COLOR, IMMUNE = STYLE["category_colors"], set(cfg["immune_celltypes"])
+    DATASETS = cfg["datasets"]
+
+
+apply(_config.load())
+
+
+def registry(keys=None):
+    """Dataset entries to plot. An unregistered key gets a neutral style, which
+    is how examples/ plots its synthetic cohort without entering these figures."""
+    return _config.datasets({"datasets": DATASETS, "style": STYLE}, keys=keys,
+                            need="composition" if not keys else None)
+
+
 X_LABEL = {
     "rank": "rank within dataset (0 = least reactive, 1 = most reactive)",
     "index": "sample rank within dataset (1 = least reactive; each line ends at its dataset's sample count)",
@@ -107,11 +123,11 @@ X_LABEL = {
 
 
 def category(tissue, treatment):
-    if tissue == "Normal":
+    if tissue == VALS["tissue_normal"]:
         return "normal"
-    if treatment == "Treated":
+    if treatment == VALS["treatment_treated"]:
         return "treated tumour"
-    if treatment == "Unknown_status":
+    if treatment == VALS["treatment_unknown"]:
         return "tumour (treatment unknown)"
     return "untreated tumour"
 
@@ -125,14 +141,22 @@ def save(fig, out, name):
 
 # ------------------------------------------------------------------ data
 def load(c, a):
+    # Read the columns the config names, then rename to canonical names so the
+    # rest of this module is independent of what they are called in the file.
+    canon = ["Sample", "Sample_original", "Patient", "Tissue", "Treatment",
+             "Celltype", "Cell_subtype"]
+    want = [COLS[k] for k in ("sample", "sample_label", "patient", "tissue",
+                              "treatment", "celltype", "cell_subtype")]
     with h5py.File(Path(a.final_dir) / c["key"] / f"{c['key']}_allcells_final.h5ad", "r") as f:
-        o = pd.DataFrame({k: read_elem(f["obs"][k]) for k in
-                          ["Sample", "Sample_original", "Patient", "Tissue", "Treatment",
-                           "Celltype", "Cell_subtype"]})
+        missing = [k for k in want if k not in f["obs"]]
+        if missing:
+            raise SystemExit(f"{c['key']}: .obs is missing column(s) {missing}. "
+                             f"Set 'columns' in your --config to match your file.")
+        o = pd.DataFrame({new_: read_elem(f["obs"][old_]) for old_, new_ in zip(want, canon)})
     for k in o.columns:
         o[k] = o[k].astype(str)
     o["category"] = [category(t, r) for t, r in zip(o.Tissue, o.Treatment)]
-    o["is_cd8"] = o.Cell_subtype.eq("CD8 T cell")
+    o["is_cd8"] = o.Cell_subtype.eq(VALS["cd8"])
     o["is_immune"] = o.Celltype.isin(IMMUNE)
 
     m = pd.read_csv(Path(a.results_dir) / c["key"] / f"{c['key']}_cd8_scored_activation.csv",
@@ -206,9 +230,11 @@ def plot_dataset(c, u, out, idx, data_dir):
 
     r1, p1 = spearmanr(d.react_own, d.cd8_imm)
     r2, p2 = spearmanr(d.react_own, d.cd8_all)
-    fig.suptitle(f"{c['label']}: CD8 as a fraction of immune cells and of all cells\n"
-                 f"CD8/immune: rho={r1:+.2f} (p={p1:.2g})   |   CD8/all: rho={r2:+.2f} (p={p2:.2g})"
-                 f"   |   n={n} samples from {d.Patient.nunique()} patients", fontsize=12, weight="bold")
+    # the dataset is named in the figure itself, not only in the file name:
+    # the panel is read on its own in a supplement, where the file name is gone
+    fig.suptitle(f"{c['label']}: CD8 fraction against reactive fraction\n"
+                 f"CD8/immune rho={r1:+.2f} (p={p1:.2g})   |   "
+                 f"CD8/all rho={r2:+.2f} (p={p2:.2g})   |   n={n}")
     ax.set_xlabel("samples, ordered by increasing reactive fraction (one coloured block per sample)"
                   + ("   --   squares/diamonds = 8 equal-count bin means" if n >= MIN_FOR_BINS
                      else "   --   every sample shown, no binning"), fontsize=9.5, labelpad=26)
@@ -293,8 +319,6 @@ def plot_overlay(data, xmode, out, data_dir, thr):
     title = {"rank": "x = rank within each dataset", "index": "x = sample rank as a count (1, 2, 3 ...)",
              "own": "x = each dataset's own reactive fraction",
              "common": "x = reactive fraction re-scored with one shared threshold"}[xmode]
-    fig.suptitle(f"CD8 fraction along the reactivity axis, five datasets overlaid -- {title}",
-                 fontsize=12, weight="bold")
     plt.tight_layout(rect=[0, 0, 1, 0.95])
     save(fig, out, f"overlay_x_{xmode}")
     pd.concat(curves).to_csv(data_dir / f"overlay_x_{xmode}.csv", index=False)
@@ -357,8 +381,6 @@ def plot_overlay_normalised(data, xmode, out, data_dir, thr, base):
     short = [r["dataset"] for _, r in base.iterrows() if r.max_reactive_fraction <= BASELINE_MAX_REACTIVE]
     note = (f"\n{', '.join(short)}: no sample above reactive fraction {BASELINE_MAX_REACTIVE}, "
             f"so the whole dataset is its baseline" if short else "")
-    fig.suptitle(f"CD8 fraction normalised to each dataset's baseline -- x = {title}{note}",
-                 fontsize=12, weight="bold")
     plt.tight_layout(rect=[0, 0, 1, 0.95])
     save(fig, out, f"overlay_normalised_x_{xmode}")
     pd.concat(curves).to_csv(data_dir / f"overlay_normalised_x_{xmode}.csv", index=False)
@@ -404,8 +426,8 @@ def cells_pdf(pps, path):
             a1.set_yticks(range(len(order)), [f"{p}  ({int(ns[p])} sample{'s' if ns[p] != 1 else ''})"
                                               for p in order], fontsize=7.5)
             a1.legend(fontsize=8, frameon=False, loc="lower right")
-            fig.suptitle(f"{c['label']} -- cells per patient ({len(order)} patients, {int(ns.sum())} samples)",
-                         fontsize=12, weight="bold")
+            fig.suptitle(f"{c['label']}: {len(order)} patients, "
+                         f"{int(ns.sum())} samples")
             plt.tight_layout(rect=[0, 0, 1, 0.95])
             pdf.savefig(fig, bbox_inches="tight")
             plt.close(fig)
@@ -418,13 +440,20 @@ def main():
     ap.add_argument("--final-dir", default=str(HERE / "final_dataset"))
     ap.add_argument("--results-dir", default=str(HERE / "inference_results_11gene"))
     ap.add_argument("--output-dir", default=str(HERE / "figures_11gene" / "composition"))
+    ap.add_argument("--datasets", nargs="+", default=None,
+                    help="dataset keys to plot. Default: every config dataset "
+                         "flagged for composition. A key outside the config "
+                         "gets a neutral style.")
+    _config.add_arg(ap)
     a = ap.parse_args()
+    apply(_config.load(a.config))
+    sets = registry(a.datasets)
     out = Path(a.output_dir)
     data_dir = out / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
 
     data, merged, pps, drops = [], [], [], []
-    for c in DATASETS:
+    for c in sets:
         u, m, pp, dropped = load(c, a)
         print(f"{c['label']:20s} {len(u):3d} samples / {u.Patient.nunique():2d} patients "
               f"({len(dropped)} below {MIN_CD8} CD8)  {u.category.value_counts().to_dict()}")

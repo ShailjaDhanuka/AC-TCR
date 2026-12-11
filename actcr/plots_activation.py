@@ -87,39 +87,44 @@ from scipy.stats import (gaussian_kde, mannwhitneyu, spearmanr, wasserstein_dist
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from .data import _read_rows            # noqa: E402  (row-subset reader for on-disk h5ad)
+from .activation import ACTIVATION_GENES  # noqa: E402  (one definition, shared with the R scorer)
+from . import config as _config        # noqa: E402
 
-DATASETS = {
-    "pancancer_zheng": "Pan-cancer (Zheng)",
-    "colorectal_pelka": "Colorectal (Pelka)",
-    "breast_wu": "Breast (Wu)",
-    "breast_bassez": "Breast (Bassez)",
-    "kidney_krishna": "Kidney (Krishna)",
-    "hcc_sharma": "HCC (Sharma)",
-}
-ACTIVATION_GENES = ["HAVCR2", "CTLA4", "CXCR6", "VCAM1", "ACP5", "IGFLR1",
-                    "GEM", "KRT86", "IFNG", "GZMB", "LAG3", "ENTPD1"]
 SCORE = "ActivationScore_UCell"
+DPI = 300
 
-MIN_CELLS = 50          # cells per sample
-MIN_CLASS_CELLS = 5     # reactive AND bystander cells per sample
-N_BINS = 4              # activation-score bins per sample (dose-response)
-LOW_RATIO_QUANTILE = 0.25
+# Settings. Initialised from actcr.config.DEFAULTS and rebound by apply() when a
+# --config file is given, so the plotting code below reads plain names.
+# ACTIVATION_GENES is NOT configurable: it is imported from actcr.activation so
+# the 12-gene signature has one definition (the R scorer reads the same list).
+COLS = VALS = THRESH = STYLE = DATASETS = None
+MIN_CELLS = MIN_CLASS_CELLS = N_BINS = LOW_RATIO_QUANTILE = None
+CAT_COLOR = None
 
-# category colours = the CD8 composition plots (cd8_fraction_panels.py CAT_COLOR)
-CAT_COLOR = {"normal": "#1e8449", "untreated tumour": "#c0392b", "treated tumour": "#7d3c98",
-             "tumour (treatment unknown)": "#7f7f7f"}
+
+def apply(cfg):
+    """Bind this module's settings from a config dict (see actcr/config.py)."""
+    global COLS, VALS, THRESH, STYLE, DATASETS
+    global MIN_CELLS, MIN_CLASS_CELLS, N_BINS, LOW_RATIO_QUANTILE, CAT_COLOR
+    COLS, VALS = cfg["columns"], cfg["values"]
+    THRESH, STYLE = cfg["thresholds"], cfg["style"]
+    MIN_CELLS, MIN_CLASS_CELLS = THRESH["min_cells"], THRESH["min_class_cells"]
+    N_BINS = THRESH["n_bins_activation"]
+    LOW_RATIO_QUANTILE = THRESH["low_ratio_quantile"]
+    CAT_COLOR = STYLE["category_colors"]
+    DATASETS = {d["key"]: d["label"] for d in cfg["datasets"]}
+
+
+apply(_config.load())
+
 REACTIVE_COLOR = "#e76f51"
 BYSTANDER_COLOR = "#0072B2"
 MAIN_COLOR = "#2a9d8f"
 MEAN_COLOR = "#e08214"
-DPI = 300
 
-plt.rcParams.update({
-    "font.family": "sans-serif",
-    "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
-    "axes.spines.top": False,
-    "axes.spines.right": False,
-})
+from .style import apply_style
+
+apply_style()
 
 
 # =============================================================================
@@ -135,8 +140,6 @@ class Ctx:
         self.sig = []
 
     def save(self, fig, name):
-        if self.note:
-            fig.text(0.5, -0.01, self.note, ha="center", va="top", fontsize=8, color="#555555")
         fig.savefig(self.out / f"{name}.png", dpi=DPI, bbox_inches="tight")
         fig.savefig(self.out / f"{name}.pdf", bbox_inches="tight")
         plt.close(fig)
@@ -158,11 +161,11 @@ def stars(p):
 # Data
 # =============================================================================
 def category(tissue, treatment):
-    if tissue == "Normal":
+    if tissue == VALS["tissue_normal"]:
         return "normal"
-    if treatment == "Treated":
+    if treatment == VALS["treatment_treated"]:
         return "treated tumour"
-    if treatment == "Unknown_status":
+    if treatment == VALS["treatment_unknown"]:
         return "tumour (treatment unknown)"
     return "untreated tumour"
 
@@ -174,14 +177,35 @@ def load(key, a):
     df["Tissue"] = df["Tissue"].astype(str)
     df = df.rename(columns={"patient": "Patient"})
     df["unit"] = df["Sample"].astype(str)
+    # .eq() maps NaN to False, which would file every uncalled cell under
+    # "bystander". Since cells with no TCR are now classified as one-cell
+    # clonotypes there should be none left, so say so loudly rather than
+    # absorbing them into a class they were never assigned to.
+    missing = df["reactivity_call"].isna()
+    if missing.any():
+        raise ValueError(
+            f"{int(missing.sum()):,} of {len(df):,} cells in '{key}' have no "
+            f"reactivity_call. Counting them as bystanders would bias the "
+            f"bystander activation upward. Re-run inference_classification.py "
+            f"for this dataset: TCR-less cells are now called as one-cell "
+            f"clonotypes.")
     df["is_reactive"] = df["reactivity_call"].eq("Reactive")
     df["category"] = [category(t, r) for t, r in zip(df["Tissue"], df["Treatment"])]
     return df
 
 
+def _final_h5ad(final_dir, key):
+    """The dataset's .h5ad: most are delivered whole, PDAC is CD8-only."""
+    for stem in (f"{key}_allcells_final.h5ad", f"{key}_cd8_final.h5ad"):
+        p = Path(final_dir) / key / stem
+        if p.exists():
+            return p
+    return Path(final_dir) / key / f"{key}_allcells_final.h5ad"
+
+
 def read_genes(key, a, cell_ids):
     """The activation genes for the scored cells, from the final .h5ad."""
-    with h5py.File(Path(a.final_dir) / key / f"{key}_allcells_final.h5ad", "r") as f:
+    with h5py.File(_final_h5ad(a.final_dir, key), "r") as f:
         obs_names = pd.Index(read_elem(f["obs"]).index.astype(str))
         var = read_elem(f["var"]).index.astype(str)
         genes = [g for g in ACTIVATION_GENES if g in set(var)]
@@ -269,7 +293,7 @@ def plot_gene_dotplot(df, genes, c):
     ax.legend(title="% cells expressing", loc="upper left", bbox_to_anchor=(1.35, 1.0), fontsize=8)
     ax.set_title(f"{c.label}: activation genes by activation tertile\n"
                  f"(dot size = % expressing, colour = mean expression; n={len(df):,} cells)",
-                 fontsize=12, weight="bold")
+                 fontsize=12)
     plt.tight_layout()
     c.save(fig, "gene_dotplot")
 
@@ -299,7 +323,7 @@ def plot_violin_reactive_bystander(df, c):
     ax.set_ylabel("Activation score")
     for x, med, dx, ha in [(0, med_b, -0.45, "right"), (1, med_r, 0.45, "left")]:
         ax.annotate(f"median {med:.4f}", xy=(x, med), xytext=(x + dx, med), ha=ha, va="center",
-                    fontsize=9, weight="bold",
+                    fontsize=9,
                     bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="grey", linewidth=0.6))
     ax.set_xlim(-1.15, 2.15)
     top, bot = df[SCORE].max(), df[SCORE].min()
@@ -308,7 +332,7 @@ def plot_violin_reactive_bystander(df, c):
     ax.text(0.5, yb * 1.015, stars(p) or "ns", ha="center", va="bottom", fontsize=13)
     fold = f"  |  medians {med_r / med_b:.2f}x" if med_b > 0 else ""
     ax.set_title(f"{c.label}: activation score by classifier call\nMann-Whitney p={p:.2e}{fold}",
-                 fontsize=11, weight="bold")
+                 fontsize=11)
     plt.tight_layout()
     c.save(fig, "violin_reactive_bystander")
 
@@ -409,7 +433,7 @@ def plot_violin_reactive_bystander_by_tissue(df, c):
             f"Reactive\n(n={len(r):,})\nmedian {med_r:.4f}" if len(r) else "Reactive\n(n=0)"])
         ax.set_xlim(-0.75, 1.75)
         ax.set_title(f"{cat}\n{sub['Patient'].nunique()} patients, "
-                     f"{sub['unit'].nunique()} samples", fontsize=10, weight="bold",
+                     f"{sub['unit'].nunique()} samples",
                      color=CAT_COLOR[cat])
         # Only the paired Wilcoxon p is drawn. The per-patient fraction and the
         # pooled Mann-Whitney are still computed and written to the CSV and the
@@ -443,9 +467,6 @@ def plot_violin_reactive_bystander_by_tissue(df, c):
     note = "test: paired Wilcoxon signed-rank on per-patient medians (unit = patient)"
     if dropped:
         note += f"; {dropped:,} cells of unknown treatment status excluded"
-    fig.suptitle(f"{c.label}: activation score by classifier call, split by tissue",
-                 fontsize=12, weight="bold")
-    fig.text(0.5, 0.005, note, ha="center", fontsize=8, color="#555555")
     plt.tight_layout(rect=(0, 0.03, 1, 0.97))
     c.save(fig, "violin_reactive_bystander_by_tissue")
     c.csv(pd.DataFrame(rows), "violin_reactive_bystander_by_tissue")
@@ -463,7 +484,7 @@ def plot_activation_distribution(df, ut, c):
     axes[0].bar(edges[:-1], counts, width=np.diff(edges), align="edge", color=MAIN_COLOR, alpha=0.85)
     axes[0].set_xlabel("Activation score")
     axes[0].set_ylabel("n cells")
-    axes[0].set_title(f"overall distribution (n={len(df):,} cells)", fontsize=11, weight="bold")
+    axes[0].set_title(f"overall distribution (n={len(df):,} cells)")
     for _, row in inc.iterrows():
         v = df.loc[df.unit == row.unit, SCORE].values
         if np.std(v) == 0:
@@ -474,9 +495,8 @@ def plot_activation_distribution(df, ut, c):
                                           score=x, density=d)))
     axes[1].set_xlabel("Activation score")
     axes[1].set_ylabel("density")
-    axes[1].set_title(f"per-sample KDE (n={len(inc)} samples)", fontsize=11, weight="bold")
+    axes[1].set_title(f"per-sample KDE (n={len(inc)} samples)")
     axes[1].legend(handles=category_handles(inc.category), fontsize=8, frameon=False)
-    fig.suptitle(f"{c.label}: activation score distribution", fontsize=13, weight="bold")
     plt.tight_layout(rect=[0, 0, 1, 0.93])
     c.save(fig, "activation_distribution")
     c.csv(pd.DataFrame(dict(bin_left=edges[:-1], bin_right=edges[1:], n_cells=counts)),
@@ -533,7 +553,7 @@ def plot_binned_quartile_violin(df, ut, c):
                                     f"{s.loc[q, 'n_samples']} samples)" for q in qs])
     ax.set_xlabel("reactive-fraction quartile (samples binned by ratio)")
     ax.set_ylabel("Activation score, reactive cells only")
-    ax.set_title(f"{c.label}: activation score by reactive-fraction quartile", fontsize=11, weight="bold")
+    ax.set_title(f"{c.label}: activation score by reactive-fraction quartile")
     plt.tight_layout()
     c.save(fig, "binned_quartile_violin")
 
@@ -560,7 +580,7 @@ def ridgeline(groups, labels, title, c, name, colors=None, label_colors=None):
         for tl, col in zip(ax.get_yticklabels(), label_colors):
             tl.set_color(col)
     ax.set_xlabel("Activation score")
-    ax.set_title(title, fontsize=11, weight="bold")
+    ax.set_title(title)
     plt.tight_layout()
     return fig, pd.concat(rows)
 
@@ -635,8 +655,7 @@ def plot_dose_response_grid(bins, ut, c):
                fontsize=8, frameon=False, title="sample (title colour)", title_fontsize=8)
     fig.supxlabel("activation score: bin median (solid) and bin mean (dashed)", fontsize=9)
     fig.supylabel("fraction reactive in bin", fontsize=9)
-    fig.suptitle(f"{c.label}: per-sample dose-response ({n} samples, ordered by reactive fraction)",
-                 fontsize=12, weight="bold")
+    fig.suptitle(f"n={n} samples")
     plt.tight_layout(rect=[0.02, 0.02, 0.92, 0.96])
     c.save(fig, "dose_response_grid_median_mean")
     c.csv(bins[["unit", "label", "category", "ratio", "bin_rank", "bin_low", "bin_high", "bin_mid",
@@ -671,11 +690,11 @@ def plot_dose_response_overlay(bins, ut, c, numeric):
     if numeric:
         ax.set_xlabel("activation score (per-sample quartile midpoint; summary x = median / mean across samples)")
         ax.set_title(f"{c.label}: dose-response across samples (real activation score)",
-                     fontsize=11, weight="bold")
+                     fontsize=11)
     else:
         ax.set_xticks(agg.bin_rank, [f"Q{i}" for i in agg.bin_rank])
         ax.set_xlabel("activation-score quartile within sample (Q1 = lowest)")
-        ax.set_title(f"{c.label}: dose-response across samples (quartile rank)", fontsize=11, weight="bold")
+        ax.set_title(f"{c.label}: dose-response across samples (quartile rank)")
     plt.tight_layout()
     c.save(fig, name)
     c.csv(agg, name + "_summary")
@@ -715,7 +734,7 @@ def plot_dose_response_reactive_x(bins, c):
                   "bins = activation quartiles of all CD8 cells of the sample)")
     ax.set_title(f"{c.label}: dose-response across samples, x = reactive-cell activation\n"
                  f"(bins with < {MIN_CLASS_CELLS} reactive cells not drawn: {n_drop} of {len(bins)})",
-                 fontsize=11, weight="bold")
+                 fontsize=11)
     plt.tight_layout()
     c.save(fig, name)
     c.csv(agg, name + "_summary")
@@ -754,9 +773,6 @@ def plot_per_unit_kde(df, ut, c):
           Line2D([], [], color=BYSTANDER_COLOR, ls="--", label="bystander")] + category_handles(inc.category)
     fig.legend(handles=hs, loc="upper center", ncol=len(hs), fontsize=8, bbox_to_anchor=(0.5, 1.02),
                frameon=False)
-    fig.suptitle(f"{c.label}: per-sample activation score, reactive (solid) vs bystander (dashed)\n"
-                 f"(ordered by reactive fraction, in parentheses; title colour = sample category)",
-                 fontsize=11, weight="bold", y=1.07)
     plt.tight_layout()
     c.save(fig, "per_donor_kde_reactive_bystander")
     if rows:
@@ -843,9 +859,7 @@ def plot_shift_heatmap(res, ut, c):
         fig.colorbar(im, ax=ax, fraction=0.1)
     fig.legend(handles=category_handles(res.category), loc="lower center", ncol=2, fontsize=7,
                frameon=False, bbox_to_anchor=(0.5, -0.04))
-    fig.suptitle(f"{c.label}: ratio vs shift distance (same sample order)\n"
-                 f"baseline = lowest-ratio 25% of samples; Spearman rho={rho:.3f} (p={p:.2g}, n={len(res)})",
-                 fontsize=10, weight="bold")
+    fig.suptitle(f"Spearman rho={rho:.3f}, p={p:.2g}, n={len(res)}")
     plt.tight_layout()
     c.save(fig, "ratio_vs_shiftdistance_heatmap")
     c.csv(res[["unit", "label", "Patient", "Tissue", "Treatment", "category", "ratio", "n_cells_used",
@@ -869,9 +883,7 @@ def plot_signed_trend(res, ut, c, col, scope, suffix):
     ax2.plot(range(n), res.ratio, color="black", marker="o", markersize=3, linewidth=1.5, zorder=5)
     ax2.set_ylabel("reactive fraction (reactive / all CD8 cells)")
     ax1.legend(handles=category_handles(res.category), fontsize=7, frameon=False, loc="upper left")
-    fig.suptitle(f"{c.label}: {col} vs reactive fraction, per sample -- {scope.upper()}\n"
-                 f"Spearman rho={rho:+.3f}, p={p:.2g}, n={n} samples, "
-                 f"median {int(res.n_cells_used.median())} cells/sample", fontsize=11.5, weight="bold")
+    fig.suptitle(f"Spearman rho={rho:+.3f}, p={p:.2g}, n={n}")
     plt.tight_layout()
     c.save(fig, name)
     out = res[["unit", "label", "Patient", "Tissue", "Treatment", "category", "ratio", "n_cells_used",
@@ -924,7 +936,7 @@ def plot_violin_by_ratio_order(df, ut, c):
               + category_handles(t.category), loc="upper left", fontsize=7, ncol=2, frameon=False)
     ax.set_title(f"{c.label}: activation score per sample, ordered by reactive fraction\n"
                  f"(*** p<0.001, ** p<0.01, * p<0.05, Mann-Whitney per sample; label colour = sample category)",
-                 fontsize=11.5, weight="bold")
+                 fontsize=11.5)
     ax2.bar(pos, t.median_diff, color=[REACTIVE_COLOR if d >= 0 else BYSTANDER_COLOR for d in t.median_diff],
             alpha=0.8, width=0.6)
     ax2.axhline(0, color="grey", linewidth=0.8)
@@ -941,7 +953,9 @@ def plot_violin_by_ratio_order(df, ut, c):
 # Orchestration
 # =============================================================================
 def run_dataset(key, a):
-    c = Ctx(key, DATASETS[key], a.output_dir)
+    # .get, so a dataset outside the published registry -- examples/, or a new
+    # cohort -- can be plotted under its own key instead of raising KeyError.
+    c = Ctx(key, DATASETS.get(key, key.replace("_", " ")), a.output_dir)
     print(f"\n==================== {c.label}")
     df = load(key, a)
     ut = unit_table(df)
@@ -987,12 +1001,20 @@ def run_dataset(key, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--datasets", nargs="+", default=list(DATASETS), choices=list(DATASETS))
+    # No `choices`: it would reject any dataset not in the published registry,
+    # including the synthetic one in examples/. Default is unchanged.
+    ap.add_argument("--datasets", nargs="+", default=None,
+                    help="dataset keys. Default: every config dataset flagged "
+                         "for activation. A key outside the config is allowed.")
     ap.add_argument("--results-dir", default=str(HERE / "inference_results_11gene"))
     ap.add_argument("--final-dir", default=str(HERE / "final_dataset"))
     ap.add_argument("--output-dir", default=str(HERE / "figures_11gene" / "activation"))
+    _config.add_arg(ap)
     a = ap.parse_args()
-    for key in a.datasets:
+    cfg = _config.load(a.config)
+    apply(cfg)
+    keys = a.datasets or [d["key"] for d in _config.datasets(cfg, need="activation")]
+    for key in keys:
         run_dataset(key, a)
 
 

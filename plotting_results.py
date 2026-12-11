@@ -51,16 +51,57 @@ from pathlib import Path
 
 import pandas as pd
 
+from actcr import config
+
 HERE = Path(__file__).resolve().parent
 
 # Composition needs the whole-tissue .h5ad to count non-CD8 cells, so the
 # pan-cancer set (CD8-only delivery) appears in activation but not composition.
-COMPOSITION_DATASETS = ["colorectal_pelka", "breast_wu", "breast_bassez",
-                        "kidney_krishna", "hcc_sharma"]
-ACTIVATION_DATASETS = ["pancancer_zheng"] + COMPOSITION_DATASETS
+# Which cohorts exist, and which figures each can support, live in
+# actcr/config.py (the `composition` and `activation` flags). Override with
+# --config. The published defaults are unchanged.
+
+
+def final_h5ad(final_dir, ds):
+    """The dataset's .h5ad, whichever delivery it came in."""
+    from pathlib import Path as _P
+    for stem in (f"{ds}_allcells_final.h5ad", f"{ds}_cd8_final.h5ad"):
+        p = _P(final_dir) / ds / stem
+        if p.exists():
+            return p
+    return _P(final_dir) / ds / f"{ds}_allcells_final.h5ad"
 
 NEEDED = ["cell_id", "patient", "P_TR", "reactivity_call", "Dataset", "Sample",
           "Sample_original", "Tissue", "Treatment"]
+
+# The seven published cohorts above have a fixed routing, and it stays fixed:
+# pan-cancer has an all-cells file WITH a Celltype column but is still excluded
+# from composition on purpose (it is a CD8-only delivery, so its CD8/immune
+# ratio is meaningless). Deciding routing by inspecting the file would wrongly
+# pull it into the composition overlays. So a dataset in that set keeps its
+# listed routing, and only a dataset OUTSIDE it -- examples/, or a new cohort
+# you add -- is routed by what its files can actually support. Before this,
+# such a dataset was scored, classified and UCell'd and then silently produced
+# no figures at all.
+def has_composition_input(final_dir, ds, celltype_col="Celltype") -> bool:
+    """Whole-tissue cells: an all-cells .h5ad with more than one cell type."""
+    import h5py
+    p = Path(final_dir) / ds / f"{ds}_allcells_final.h5ad"
+    if not p.exists():
+        return False
+    try:
+        with h5py.File(p, "r") as f:
+            g = f["obs"].get(celltype_col)
+            if g is None:
+                return False
+            cats = g["categories"] if hasattr(g, "keys") and "categories" in g else g
+            return len(cats) > 1
+    except Exception:
+        return False
+
+
+def has_activation_input(act_dir, ds) -> bool:
+    return (Path(act_dir) / f"{ds}_cd8_ucell_activation.csv").exists()
 
 
 def assemble(ds: str, class_dir: Path, act_dir: Path, out_dir: Path) -> Path | None:
@@ -82,7 +123,8 @@ def assemble(ds: str, class_dir: Path, act_dir: Path, out_dir: Path) -> Path | N
     if not ucell_path.exists():
         ucell_path = act_dir / ds / f"{ds}_cd8_ucell_activation.csv"
     if not ucell_path.exists():
-        print(f"  {ds:<20} no UCell activation score -- composition only")
+        print(f"  {ds:<20} no UCell activation score -- composition only "
+              f"(pass --compute-ucell to generate it)")
         return None
 
     ucell = pd.read_csv(ucell_path)
@@ -123,14 +165,52 @@ def main():
     ap.add_argument("--output-dir", default=str(HERE / "figures"))
     ap.add_argument("--assembled-dir", default=None,
                     help="where the joined tables go (default: <output-dir>/scored)")
-    ap.add_argument("--datasets", nargs="+", default=ACTIVATION_DATASETS)
+    ap.add_argument("--datasets", nargs="+", default=None,
+                    help="dataset keys. Default: every config dataset "
+                         "flagged for activation.")
+    config.add_arg(ap)
     ap.add_argument("--skip-composition", action="store_true")
     ap.add_argument("--skip-activation", action="store_true")
+    ap.add_argument("--compute-ucell", action="store_true",
+                    help="compute any missing UCell activation score "
+                         "first (needs R with UCell; see README)")
+    ap.add_argument("--recompute-ucell", action="store_true",
+                    help="with --compute-ucell, redo scores that exist")
+    ap.add_argument("--rscript", default=None,
+                    help="path to Rscript; found via $RSCRIPT, $R_HOME "
+                         "or PATH when not given")
+    ap.add_argument("--ucell-chunk", type=int, default=20000,
+                    help="cells per UCell chunk; lower if memory is tight")
     args = ap.parse_args()
+
+    cfg = config.load(args.config)
+    COMPOSITION_DATASETS = [d["key"] for d in config.datasets(cfg, need="composition")]
+    ACTIVATION_DATASETS = [d["key"] for d in config.datasets(cfg, need="activation")]
+    celltype_col = cfg["columns"]["celltype"]
+    cfg_args = ["--config", args.config] if args.config else []
+    if args.datasets is None:
+        args.datasets = list(ACTIVATION_DATASETS)
 
     out = Path(args.output_dir)
     assembled = Path(args.assembled_dir) if args.assembled_dir else out / "scored"
     assembled.mkdir(parents=True, exist_ok=True)
+
+    if args.compute_ucell:
+        print(f"{'=' * 78}\nUCELL ACTIVATION SCORE\n{'=' * 78}")
+        from actcr.activation import score_activation
+        act_dir = Path(args.activation_dir)
+        for ds in args.datasets:
+            h5 = final_h5ad(args.final_dir, ds)
+            if not h5.exists():
+                print(f"  {ds:<20} SKIP -- no {h5.name}")
+                continue
+            print(f"\n{ds}")
+            score_activation(h5,
+                             act_dir / f"{ds}_cd8_ucell_activation.csv",
+                             chunk=args.ucell_chunk,
+                             rscript=args.rscript,
+                             overwrite=args.recompute_ucell)
+        print()
 
     print(f"{'=' * 78}\nASSEMBLING INPUT TABLES\n{'=' * 78}")
     ready = []
@@ -144,24 +224,34 @@ def main():
     from actcr import plots_activation, plots_composition
 
     if not args.skip_composition:
-        comp = [d for d in COMPOSITION_DATASETS if d in ready]
+        known = set(d["key"] for d in cfg["datasets"])
+        comp = [d for d in args.datasets
+                if d in ready and (d in COMPOSITION_DATASETS
+                                   or (d not in known
+                                       and has_composition_input(
+                                           args.final_dir, d, celltype_col)))]
         if comp:
             run_module(plots_composition,
-                       ["--final-dir", args.final_dir,
+                       ["--datasets", *comp,
+                        "--final-dir", args.final_dir,
                         "--results-dir", str(assembled),
-                        "--output-dir", str(out / "composition")],
+                        "--output-dir", str(out / "composition"), *cfg_args],
                        f"COMPOSITION -- {len(comp)} datasets")
         else:
             print("\nNo dataset has composition input; skipping composition.")
 
     if not args.skip_activation:
-        act = [d for d in ACTIVATION_DATASETS if d in ready]
+        known = set(d["key"] for d in cfg["datasets"])
+        act = [d for d in args.datasets
+               if d in ready and (d in ACTIVATION_DATASETS
+                                  or (d not in known
+                                      and has_activation_input(args.activation_dir, d)))]
         if act:
             run_module(plots_activation,
                        ["--datasets", *act,
                         "--final-dir", args.final_dir,
                         "--results-dir", str(assembled),
-                        "--output-dir", str(out / "activation")],
+                        "--output-dir", str(out / "activation"), *cfg_args],
                        f"ACTIVATION -- {len(act)} datasets")
         else:
             print("\nNo dataset has a UCell score; skipping activation.")
