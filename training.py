@@ -310,7 +310,21 @@ def main():
     ap.add_argument("--subset-value", default=SUBSET_VALUE)
     ap.add_argument("--top-fraction", type=float, default=TOP_FRACTION)
     ap.add_argument("--skip-seed-sensitivity", action="store_true")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="allow --model-out to replace an existing model file")
     args = ap.parse_args()
+
+    # The default --model-out is the shipped model that scoring.py loads, and
+    # the default --results-dir holds the metrics behind the published numbers.
+    # Refuse to replace a model that is already there unless asked to, so a
+    # bare `python training.py --input-h5ad ...` cannot quietly destroy it.
+    model_out = Path(args.model_out)
+    if model_out.exists() and not args.overwrite:
+        raise SystemExit(
+            f"""{model_out} already exists.
+Re-training would replace the model scoring.py loads by default.
+  --model-out PATH    write the new model elsewhere (recommended)
+  --overwrite         replace it on purpose""")
 
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
