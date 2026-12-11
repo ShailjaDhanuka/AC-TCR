@@ -51,6 +51,16 @@ R_SCRIPT = HERE / "activation_ucell.R"
 
 # Kept here only so the Python side can report it. The R script holds the
 # authoritative copy -- it is what actually scores.
+# UCell's default maxRank. It ranks each gene within each cell against the
+# whole transcriptome and takes the top maxRank, so a file with fewer genes
+# than this is not the quantity UCell is defined to compute: the ranks are
+# drawn from a different, much smaller pool and the score distribution is
+# compressed. Measured on the example cohort, cutting the background from
+# 1,659 genes to 53 left the mean almost unchanged (0.686 -> 0.691) but shrank
+# the standard deviation by 38% (0.181 -> 0.113), which is exactly the
+# quantity the activation figures compare.
+UCELL_MAXRANK = 1500
+
 ACTIVATION_GENES = ["HAVCR2", "CTLA4", "CXCR6", "VCAM1", "ACP5", "IGFLR1",
                     "GEM", "KRT86", "IFNG", "GZMB", "LAG3", "ENTPD1"]
 
@@ -180,7 +190,8 @@ def check_r_packages(rscript: str) -> None:
 def score_activation(h5ad_path, out_csv, subset_col: str | None = SUBSET_COL,
                      subset_value: str = SUBSET_VALUE, chunk: int = 20000,
                      rscript: str | None = None, tmp_dir: str | None = None,
-                     overwrite: bool = False) -> Path:
+                     overwrite: bool = False,
+                     min_background: int = UCELL_MAXRANK) -> Path:
     """UCell activation score per CD8 cell -> cell_id, ActivationScore_UCell.
 
     Returns the path written. An existing file is kept unless `overwrite`,
@@ -223,6 +234,32 @@ def score_activation(h5ad_path, out_csv, subset_col: str | None = SUBSET_COL,
                     f"'{subset_value}'.")
             print(f"  {len(rows):,} of {len(obs):,} cells selected; "
                   f"{len(var):,} genes as ranking background")
+
+            present = [g for g in ACTIVATION_GENES if g in set(var.index.astype(str))]
+            if not present:
+                raise InputError(
+                    f"{h5ad_path.name} has none of the {len(ACTIVATION_GENES)} "
+                    f"activation-signature genes, so there is nothing to score. "
+                    f"The signature is {ACTIVATION_GENES}. A file carrying only "
+                    f"the 11 scoring-panel genes cannot produce an activation "
+                    f"score -- the two gene sets are different.")
+            if len(present) < len(ACTIVATION_GENES):
+                print(f"  NOTE: {len(ACTIVATION_GENES) - len(present)} of "
+                      f"{len(ACTIVATION_GENES)} signature genes are absent and "
+                      f"will be dropped: "
+                      f"{[g for g in ACTIVATION_GENES if g not in present]}")
+
+            if len(var) < min_background:
+                raise InputError(
+                    f"{h5ad_path.name} has only {len(var):,} genes, but UCell "
+                    f"ranks each cell against the whole transcriptome and takes "
+                    f"the top {UCELL_MAXRANK:,} (its default maxRank). With a "
+                    f"background this small the scores are still produced and are "
+                    f"NOT comparable to any published value -- the distribution "
+                    f"is compressed. This is the usual consequence of scoring a "
+                    f"file filtered to highly-variable genes; use the unfiltered "
+                    f"matrix. To override, pass min_background=0 "
+                    f"(plotting_results.py: --min-gene-background 0).")
 
             genes_txt = tmp / "genes.txt"
             genes_txt.write_text("\n".join(var.index.astype(str)) + "\n",

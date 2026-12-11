@@ -55,6 +55,9 @@ __all__ = ["InputError", "load_cells", "attach_clonotypes", "validate_genes",
 # Columns that might carry a cell-type label, most trusted first. Checked only
 # to WARN: nothing here filters, because a no-subset run is scoring every cell
 # on purpose.
+# log1p(normalize_total(1e4)) cannot exceed ~9.2; allow generous headroom
+LOGNORM_MAX_PLAUSIBLE = 20.0
+
 CELLTYPE_CANDIDATES = (SUBSET_COL, "celltype", "cell_type", "Cell_type",
                        "Celltype", "cell_subtype", "CellType")
 
@@ -182,6 +185,12 @@ def load_cells(path, subset_col: str | None = SUBSET_COL,
             print(f"No subset column requested: taking all {len(obs):,} cells")
             # Nothing is filtered here on purpose -- see warn_if_not_all_cd8.
             warn_if_not_all_cd8(obs, subset_value)
+        if not mask.any():
+            detail = (f"no cell has {subset_col} == '{subset_value}'. Present "
+                      f"values: {sorted(obs[subset_col].astype(str).unique())[:12]}"
+                      ) if subset_col else "the file has no cells."
+            raise InputError(f"{path.name}: no cells selected -- {detail}")
+
         rows = np.flatnonzero(mask)
         if all_genes:
             cols, vnames = None, var.index
@@ -232,6 +241,17 @@ def validate_genes(adata: ad.AnnData) -> list:
     """All 11 panel genes must be present. A missing gene is fatal: there is
     no reliable way to impute one, and a silently-dropped feature shifts every
     score."""
+    # Duplicated names make adata[:, GENE_PANEL] ambiguous; pandas then raises
+    # InvalidIndexError from inside the reindex, which tells the user nothing.
+    vn = pd.Index(adata.var_names)
+    dup = sorted({g for g in GENE_PANEL if int((vn == g).sum()) > 1})
+    if dup:
+        raise InputError(
+            f"these panel genes appear more than once in .var_names: {dup}. "
+            f"Which column to score would be ambiguous. De-duplicate first "
+            f"(adata.var_names_make_unique() renames the copies, so decide "
+            f"which one is the real measurement).")
+
     missing = [g for g in GENE_PANEL if g not in adata.var_names]
     if missing:
         present = [g for g in GENE_PANEL if g in adata.var_names]
@@ -247,20 +267,56 @@ def validate_genes(adata: ad.AnnData) -> list:
 
 
 def check_expression_scale(X) -> None:
-    """Non-fatal: raw counts look like mostly-integer values with a big max.
-    The model was trained on log-normalised expression, so scoring counts
-    gives unreliable predictions -- but this cannot be proven from the data,
-    so it only warns."""
+    """Sanity-check the panel-gene values before they reach the model.
+
+    NaN is FATAL. sklearn's trees accept NaN since 1.4, so a matrix with holes
+    in it scores without complaint -- and the model was fitted without any, so
+    those predictions are not meaningful. Everything else only warns, because
+    it cannot be proven wrong from the data alone.
+
+    The model was trained on normalize_total(1e4) + log1p, whose values cannot
+    exceed about log1p(1e4) = 9.2, cannot be negative, and are not integers.
+    Each of those three is checked.
+    """
     vals = np.asarray(X.todense()).ravel() if sparse.issparse(X) else np.asarray(X).ravel()
+
+    n_nan = int(np.isnan(vals).sum())
+    if n_nan:
+        raise InputError(
+            f"panel-gene expression contains {n_nan:,} NaN value(s). The model "
+            f"was fitted on complete data, and scikit-learn's trees accept NaN "
+            f"silently, so this would produce predictions that look fine and "
+            f"are not. Fill or drop those cells/genes before scoring.")
+    n_inf = int(np.isinf(vals).sum())
+    if n_inf:
+        raise InputError(
+            f"panel-gene expression contains {n_inf:,} infinite value(s).")
+
+    n_neg = int((vals < 0).sum())
+    if n_neg:
+        print(f"WARNING: {n_neg:,} panel-gene values are NEGATIVE. log1p output "
+              f"never is, so this looks like scaled or centred data (e.g. "
+              f"scanpy's scale()). The model expects normalize_total + log1p; "
+              f"proceeding, but the scores will not be trustworthy.")
+
     nz = vals[vals > 0]
     if nz.size == 0:
         return
+    mx = float(nz.max())
     frac_int = float(np.mean(np.isclose(nz, np.round(nz))))
-    if frac_int > 0.95 and nz.max() > 20:
-        print(f"WARNING: panel-gene values look like RAW counts -- {frac_int:.0%} of "
-              f"nonzero values are integers and the maximum is {nz.max():.1f}. The "
-              f"model expects log-normalised expression (normalize_total + log1p). "
-              f"Proceeding, but the scores will not be trustworthy.")
+    if mx > LOGNORM_MAX_PLAUSIBLE:
+        if frac_int > 0.95:
+            print(f"WARNING: panel-gene values look like RAW counts -- "
+                  f"{frac_int:.0%} of nonzero values are integers and the maximum "
+                  f"is {mx:.1f}. The model expects log-normalised expression "
+                  f"(normalize_total + log1p). Proceeding, but the scores will "
+                  f"not be trustworthy.")
+        else:
+            print(f"WARNING: panel-gene values reach {mx:.1f}, which "
+                  f"log1p-normalised data cannot (its ceiling is about "
+                  f"log1p(1e4) = 9.2). This usually means normalize_total was "
+                  f"applied WITHOUT log1p. Proceeding, but the scores will not "
+                  f"be trustworthy.")
 
 
 def write_back(path, mask, obs_out: pd.DataFrame, columns) -> None:

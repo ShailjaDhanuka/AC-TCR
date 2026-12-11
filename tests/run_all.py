@@ -5,6 +5,9 @@ tests/run_all.py -- run the whole validation suite in order.
   test_thresholds.py       unit tests of the rule itself; no data needed
   test_labelling_rules.py  is the shipped aggregation and cut the right one?
   test_model_validity.py   is the model measuring biology or an artefact?
+  test_input_contract.py   does malformed input fail loudly instead of
+                           producing a plausible-looking wrong number?
+                           (skipped unless the example dataset is built)
 
 Usage:  python tests/run_all.py [--results-dir ...] [--output-dir ...]
 """
@@ -32,6 +35,7 @@ def main():
          data_args + (["--n-boot", "200"] if a.quick else [])),
         ("model validity checks", HERE / "test_model_validity.py",
          data_args + (["--n-perm", "100"] if a.quick else [])),
+        ("input contract", HERE / "test_input_contract.py", []),
     ]
 
     failed = []

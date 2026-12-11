@@ -181,6 +181,11 @@ def main():
                          "or PATH when not given")
     ap.add_argument("--ucell-chunk", type=int, default=20000,
                     help="cells per UCell chunk; lower if memory is tight")
+    ap.add_argument("--min-gene-background", type=int, default=None,
+                    help="refuse to compute a UCell score when the file has "
+                         "fewer than this many genes (default: UCell's maxRank, "
+                         "1500). 0 disables the check. A small background "
+                         "compresses the score distribution.")
     args = ap.parse_args()
 
     cfg = config.load(args.config)
@@ -205,11 +210,12 @@ def main():
                 print(f"  {ds:<20} SKIP -- no {h5.name}")
                 continue
             print(f"\n{ds}")
+            kw = {} if args.min_gene_background is None else                 {"min_background": args.min_gene_background}
             score_activation(h5,
                              act_dir / f"{ds}_cd8_ucell_activation.csv",
                              chunk=args.ucell_chunk,
                              rscript=args.rscript,
-                             overwrite=args.recompute_ucell)
+                             overwrite=args.recompute_ucell, **kw)
         print()
 
     print(f"{'=' * 78}\nASSEMBLING INPUT TABLES\n{'=' * 78}")
