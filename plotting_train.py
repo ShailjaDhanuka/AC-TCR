@@ -42,31 +42,13 @@ HERE = Path(__file__).resolve().parent
 # Okabe-Ito: safe under every common form of colour vision deficiency.
 CELL_C, CLONO_C = "#0072B2", "#D55E00"
 TR_C, NTR_C = "#D55E00", "#0072B2"
-INK, MUTED, GRID = "#1f1f1f", "#5f5f5f", "#ececec"
+from actcr.style import GRID, INK, MUTED, apply_style, save, tidy  # noqa: E402
+
+apply_style()
 
 
-def tidy(ax, title=None, sub=None, xlab=None, ylab=None):
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
-    ax.grid(color=GRID, linewidth=0.9)
-    ax.set_axisbelow(True)
-    if title:
-        ax.set_title(title, fontsize=12, fontweight="bold", color=INK,
-                     pad=22 if sub else 10)
-    if sub:
-        ax.text(0.5, 1.02, sub, transform=ax.transAxes, ha="center", va="bottom",
-                fontsize=8.8, color=MUTED)
-    if xlab:
-        ax.set_xlabel(xlab, fontsize=10.2)
-    if ylab:
-        ax.set_ylabel(ylab, fontsize=10.2)
 
 
-def save(fig, out: Path, name: str):
-    out.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out / name, dpi=190, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"  wrote {name}")
 
 
 # ---------------------------------------------------------------------------
@@ -82,17 +64,13 @@ def fig_roc(oof, clono, out):
         ax.plot([0, 1], [0, 1], color="#cccccc", linewidth=1.1, linestyle="--")
         ax.set_xlim(-0.02, 1.02)
         ax.set_ylim(-0.02, 1.02)
-        ax.legend(frameon=False, fontsize=10, loc="lower right")
-        tidy(ax, f"Held-out ROC, {lab}", f"n = {len(y):,}",
-             "false positive rate", "true positive rate")
+        ax.legend(frameon=False, loc="lower right")
+        tidy(ax, f"{lab}", "false positive rate", "true positive rate")
 
     for p, s in clono.groupby("patient", observed=True):
         if s.y_true.nunique() > 1:
             fpr, tpr, _ = roc_curve(s.y_true, s.clonotype_score)
             axes[1].plot(fpr, tpr, color=CLONO_C, alpha=0.22, linewidth=1.2)
-    axes[1].text(0.52, 0.08, "faint lines: one held-out patient each",
-                 fontsize=8.4, color=MUTED)
-    fig.suptitle("Out-of-fold discrimination", fontsize=14.6, fontweight="bold", y=1.0)
     save(fig, out, "fig1_roc.png")
 
 
@@ -114,16 +92,11 @@ def fig_confusion(oof, clono, out):
                         color="white" if v / cm.sum() > 0.3 else INK)
         ax.set_xticks([0, 1], ["called\nBystander", "called\nReactive"], fontsize=9.5)
         ax.set_yticks([0, 1], ["truly NTR", "truly TR"], fontsize=9.5)
-        ax.set_title(f"{lab} (n={cm.sum():,})", fontsize=12, fontweight="bold", pad=10)
+        ax.set_title(f"{lab} (n={cm.sum():,})", pad=6)
         ax.set_xlabel(f"accuracy {m['accuracy']:.3f}   G-mean {m['gmean']:.3f}   "
                       f"MCC {m['mcc']:.3f}", fontsize=10)
         for s in ("top", "right", "left", "bottom"):
             ax.spines[s].set_visible(False)
-    fig.suptitle("Out-of-fold confusion, top-quartile rule", fontsize=14.6,
-                 fontweight="bold", y=1.02)
-    fig.text(0.5, 0.955, "Cell counts are the clonotype call broadcast back to its "
-             "cells, so large clones weigh more there than at clonotype level.",
-             ha="center", fontsize=9.2, color=MUTED)
     save(fig, out, "fig2_confusion.png")
 
 
@@ -145,8 +118,7 @@ def fig_per_patient(clono, out):
         ax.set_yticks(range(len(ok)), ok.patient, fontsize=9)
         ax.axvline(0.5, color="#bbbbbb", linestyle="--", linewidth=1.2)
         ax.set_xlim(0, 1.03)
-        tidy(ax, f"Per-patient clonotype {col}",
-             "marker area is the minority-class count", col, None)
+        tidy(ax, f"Per-patient {col}", col, None)
         for _, r in ok.iterrows():
             ax.text(r[col] + 0.02, list(ok.patient).index(r.patient),
                     f"n={r.n}", fontsize=7.8, color=MUTED, va="center")
@@ -155,8 +127,6 @@ def fig_per_patient(clono, out):
         axes[0].text(0.02, len(d[d.auc.notna()]) - 0.4,
                      "not shown (single class, no AUC): " + ", ".join(nan.patient),
                      fontsize=8.2, color=MUTED)
-    fig.suptitle("Where the model does well, and on how much evidence",
-                 fontsize=14.6, fontweight="bold", y=1.01)
     save(fig, out, "fig3_per_patient.png")
     return d
 
@@ -172,8 +142,7 @@ def fig_importance(results_dir, out):
     for y, v in enumerate(d.gini_importance):
         ax.text(v + 0.003, y, f"{v:.3f}", va="center", fontsize=8.8, color=INK)
     ax.set_xlim(0, d.gini_importance.max() * 1.18)
-    tidy(ax, "What the production forest uses",
-         "Gini importance, refit on all 9 patients", "mean decrease in impurity")
+    tidy(ax, None, "mean decrease in impurity")
     save(fig, out, "fig4_feature_importance.png")
 
 
@@ -190,12 +159,10 @@ def fig_scores(oof, clono, thr_clono, out):
         ax.axvline(thr, color=INK, linestyle="--", linewidth=1.8)
         ax.text(thr, ax.get_ylim()[1] * 0.97, f" break {thr:.3f}", fontsize=9,
                 color=INK, va="top")
-        ax.legend(frameon=False, fontsize=9.5)
-        tidy(ax, f"Score distribution, {lab}", None,
+        ax.legend(frameon=False)
+        tidy(ax, f"{lab}",
              "P_TR" if lab == "cells" else f"mean of top {int(TOP_FRACTION*100)}% of cells",
              "count")
-    fig.suptitle("Held-out scores, and where the natural break falls",
-                 fontsize=14.6, fontweight="bold", y=1.0)
     save(fig, out, "fig5_score_distributions.png")
 
 
@@ -215,9 +182,7 @@ def fig_calibration(oof, out, bins=10):
                 color=MUTED)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
-    tidy(ax, "Calibration of the cell score",
-         f"expected calibration error {ece:.3f}; labels are cells per bin",
-         "mean predicted P_TR", "observed reactive fraction")
+    tidy(ax, None, "mean predicted P_TR", "observed reactive fraction")
     ax.text(0.03, 0.93, "class_weight='balanced' deliberately\ndistorts these "
             "probabilities -- the\nFisher-Jenks break does not assume\nthey are "
             "calibrated", fontsize=8.4, color=MUTED, va="top")
@@ -256,9 +221,8 @@ def fig_top_quartile(oof, clono, thr_clono, out):
                                 shrinkA=4, shrinkB=6))
     ax.set_xlim(-0.02, 1.0)
     ax.set_ylim(-0.02, 1.04)
-    ax.legend(frameon=False, fontsize=9, loc="lower right")
-    tidy(ax, "Why the top quartile, not the mean",
-         "one point per clonotype, area proportional to cell count",
+    ax.legend(frameon=False, loc="lower right")
+    tidy(ax, None,
          "clonotype score, all cells (the plain mean)",
          f"clonotype score, top {int(TOP_FRACTION * 100)}% of cells")
     save(fig, out, "fig7_top_quartile_effect.png")

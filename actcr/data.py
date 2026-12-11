@@ -19,6 +19,17 @@ Input contract
 
 Clonotypes may instead live in a side-car CSV with columns cell_id and
 clonotype_id; see `attach_clonotypes`.
+
+Subsetting
+----------
+By default only `Cell_subtype == "CD8 T cell"` is read. With `subset_col=None`
+(scoring.py's --no-subset) every cell is read instead, which is what the
+composition and infiltration figures need, and `warn_if_not_all_cd8` then
+reports any non-CD8 cells in the file -- only the CD8 T cells are meant to be
+classified. Nothing is filtered on that basis; it warns.
+
+`examples/` holds two tiny synthetic .h5ad files that satisfy this contract,
+with the script that built them.
 """
 from __future__ import annotations
 
@@ -39,7 +50,13 @@ except ImportError:                      # anndata < 0.11
     from anndata.experimental import read_elem, write_elem
 
 __all__ = ["InputError", "load_cells", "attach_clonotypes", "validate_genes",
-           "check_expression_scale", "write_back"]
+           "check_expression_scale", "warn_if_not_all_cd8", "write_back"]
+
+# Columns that might carry a cell-type label, most trusted first. Checked only
+# to WARN: nothing here filters, because a no-subset run is scoring every cell
+# on purpose.
+CELLTYPE_CANDIDATES = (SUBSET_COL, "celltype", "cell_type", "Cell_type",
+                       "Celltype", "cell_subtype", "CellType")
 
 
 class InputError(Exception):
@@ -76,6 +93,66 @@ def _read_rows(g, rows, cols=None):
     return sparse.vstack(out, format="csr") if out else sparse.csr_matrix((0, ncol))
 
 
+def warn_if_not_all_cd8(obs: pd.DataFrame, subset_value: str = SUBSET_VALUE,
+                        candidates=CELLTYPE_CANDIDATES):
+    """Warn about non-CD8 cells in a run that is deliberately not subsetting.
+
+    Scoring every cell is the right thing for the composition and infiltration
+    figures, which need every cell type present. But the model was fitted on
+    CD8 T cells and only CD8 T cells are meant to be classified, so a caller
+    who passed --no-subset has to be told what is actually in the file rather
+    than discovering it from a reactive fraction computed over B cells.
+
+    This only reports. Returns the boolean CD8 mask when a cell-type column
+    was found, else None.
+    """
+    col = next((c for c in candidates if c in obs.columns), None)
+    n = len(obs)
+    tail = (f"All {n:,} cells are being scored, so the composition and "
+            f"infiltration figures can use every cell type, but ONLY THE CD8 T "
+            f"CELLS WILL BE USED FOR CLASSIFICATION.")
+
+    if col is None:
+        print(f"WARNING: no cell-type column found in .obs -- looked for "
+              f"{', '.join(candidates)} -- so the cell identities in this file "
+              f"cannot be checked. {tail} Confirm the file is already CD8-only, "
+              f"or add a cell-type column and drop --no-subset.")
+        return None
+
+    labels = obs[col].astype(str)
+    is_cd8 = labels.eq(subset_value)
+    n_cd8 = int(is_cd8.sum())
+
+    if n_cd8 == n:
+        print(f"Cell types: all {n:,} cells are '{subset_value}' in '{col}'.")
+        return is_cd8.to_numpy()
+
+    if n_cd8 == 0:
+        loose = labels.str.contains("cd8", case=False, na=False)
+        if loose.any():
+            found = ", ".join(repr(v) for v in
+                              labels[loose].value_counts().head(4).index)
+            print(f"WARNING: no cell is labelled exactly '{subset_value}' in "
+                  f"'{col}', but {int(loose.sum()):,} look like CD8 cells under "
+                  f"another name ({found}). Pass --subset-value with the name "
+                  f"this file uses, or the CD8 cells cannot be identified. "
+                  f"{tail}")
+        else:
+            print(f"WARNING: not one of the {n:,} cells is labelled "
+                  f"'{subset_value}' in '{col}', and none looks like a CD8 "
+                  f"cell. The 11-gene model was fitted on CD8 T cells and its "
+                  f"scores are not meaningful for other cell types. {tail}")
+        return is_cd8.to_numpy()
+
+    other = labels[~is_cd8].value_counts()
+    shown = ", ".join(f"{v} ({c:,})" for v, c in other.head(4).items())
+    if len(other) > 4:
+        shown += f", +{len(other) - 4} more"
+    print(f"WARNING: {n - n_cd8:,} of {n:,} cells ({(n - n_cd8) / n:.1%}) are "
+          f"NOT '{subset_value}' in '{col}': {shown}. {tail}")
+    return is_cd8.to_numpy()
+
+
 def load_cells(path, subset_col: str | None = SUBSET_COL,
                subset_value: str = SUBSET_VALUE, all_genes: bool = False):
     """AnnData of the selected cells, plus the boolean mask into the original
@@ -103,6 +180,8 @@ def load_cells(path, subset_col: str | None = SUBSET_COL,
         else:
             mask = np.ones(len(obs), bool)
             print(f"No subset column requested: taking all {len(obs):,} cells")
+            # Nothing is filtered here on purpose -- see warn_if_not_all_cd8.
+            warn_if_not_all_cd8(obs, subset_value)
         rows = np.flatnonzero(mask)
         if all_genes:
             cols, vnames = None, var.index
