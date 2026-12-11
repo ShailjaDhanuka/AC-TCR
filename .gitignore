@@ -85,3 +85,4 @@ writeups/
 examples/_run/
 examples/final_dataset/
 to_delete_later/
+__pycache__/
