@@ -47,6 +47,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import matplotlib                                      # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt                        # noqa: E402
+from actcr.style import apply_style                # noqa: E402
+
+apply_style()
 from scipy import stats                                # noqa: E402
 
 from actcr import counts_and_rates, fj_threshold, ranking_metrics  # noqa: E402
@@ -106,18 +109,15 @@ def permutation_null(clono, n_perm, seed, out_dir):
         ax.hist(v, bins=40, color="#cfcfcf", edgecolor="white", linewidth=0.5)
         ax.axvline(real_v, color=SHIP_C, linewidth=2.6)
         ax.text(real_v, ax.get_ylim()[1] * 0.95, f" observed {real_v:.3f}\n p = {p:.4f}",
-                fontsize=9, color=SHIP_C, fontweight="bold", va="top")
+                fontsize=9, color=SHIP_C, va="top")
         for s in ("top", "right"):
             ax.spines[s].set_visible(False)
         ax.grid(color=GRID, linewidth=0.9)
         ax.set_axisbelow(True)
-        ax.set_title(f"Null distribution of {lab}", fontsize=11.6,
-                     fontweight="bold", pad=10)
+        ax.set_title(f"Null {lab}", pad=6)
         ax.set_xlabel(lab, fontsize=10)
         ax.set_ylabel("permutations", fontsize=10)
-    fig.suptitle("Labels shuffled within patient, clonotypes kept whole",
-                 fontsize=13.6, fontweight="bold", y=1.04)
-    fig.savefig(out_dir / "fig_permutation_null.png", dpi=190,
+    fig.savefig(out_dir / "fig_permutation_null.png", dpi=300,
                 bbox_inches="tight", facecolor="white")
     plt.close(fig)
     return {"real_accuracy": real["accuracy"], "real_auc": real_auc,
@@ -210,8 +210,7 @@ def positive_fraction(oof, clono, out_dir):
     ax.axhline(TOP_FRACTION, color="#b07800", linestyle="--", linewidth=1.5)
     ax.set_ylim(-0.05, 1.08)
     ax.set_ylabel("cells displaying the reactivity programme", fontsize=10.2)
-    ax.set_title("Reactive clones are part positive, bystanders are not",
-                 fontsize=11.8, fontweight="bold", pad=10)
+    ax.set_title("Positive cell fraction", pad=6)
 
     ax = axes[1]
     grid = np.linspace(0.01, 1, 100)
@@ -222,21 +221,18 @@ def positive_fraction(oof, clono, out_dir):
     if lo < hi:
         ax.axvspan(lo, hi, color="#f0a800", alpha=0.16, zorder=0)
     ax.axvline(TOP_FRACTION, color="#b07800", linestyle="--", linewidth=1.5)
-    ax.legend(frameon=False, fontsize=9.5)
+    ax.legend(frameon=False)
     ax.set_xlim(0, 1)
     ax.set_ylim(-0.04, 1.06)
     ax.set_xlabel("f = fraction of the clone averaged", fontsize=10.2)
     ax.set_ylabel("clonotypes with positive fraction >= f", fontsize=10.2)
-    ax.set_title("Which f keeps the two classes apart", fontsize=11.8,
-                 fontweight="bold", pad=10)
+    ax.set_title("Clonotypes retained vs f", pad=6)
     for a in axes:
         for s in ("top", "right"):
             a.spines[s].set_visible(False)
         a.grid(color=GRID, linewidth=0.9)
         a.set_axisbelow(True)
-    fig.suptitle("Why a clonotype is scored on its most reactive cells",
-                 fontsize=13.8, fontweight="bold", y=1.03)
-    fig.savefig(out_dir / "fig_positive_fraction.png", dpi=190,
+    fig.savefig(out_dir / "fig_positive_fraction.png", dpi=300,
                 bbox_inches="tight", facecolor="white")
     plt.close(fig)
     return {"cell_break": cell_break, "window_lo": lo, "window_hi": hi,

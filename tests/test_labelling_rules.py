@@ -46,6 +46,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import matplotlib                                      # noqa: E402
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt                        # noqa: E402
+from actcr.style import apply_style                # noqa: E402
+
+apply_style()
 
 from actcr import counts_and_rates, fj_threshold, ranking_metrics  # noqa: E402
 from actcr.panel import CLONOTYPE_COL                  # noqa: E402
@@ -252,14 +255,9 @@ def fig_rules(cmp_df, out_dir):
         ax.spines[s].set_visible(False)
     ax.grid(color=GRID, axis="x", linewidth=0.9)
     ax.set_axisbelow(True)
-    ax.legend(frameon=False, fontsize=9, loc="lower right")
-    ax.set_title("Clonotype accuracy by aggregation rule", fontsize=13,
-                 fontweight="bold", pad=24)
-    ax.text(0.5, 1.015, "green is the shipped rule; the leave-one-patient-out "
-            "bar is the one to trust", transform=ax.transAxes, ha="center",
-            va="bottom", fontsize=9, color=MUTED)
+    ax.legend(frameon=False, loc="lower right")
     ax.set_xlabel("accuracy", fontsize=10.2)
-    fig.savefig(out_dir / "fig_rules.png", dpi=190, bbox_inches="tight",
+    fig.savefig(out_dir / "fig_rules.png", dpi=300, bbox_inches="tight",
                 facecolor="white")
     plt.close(fig)
     print(f"  wrote fig_rules.png")
@@ -268,9 +266,9 @@ def fig_rules(cmp_df, out_dir):
 def fig_sweep(sw, out_dir):
     fig, axes = plt.subplots(1, 3, figsize=(15.0, 4.6),
                              gridspec_kw={"wspace": 0.28})
-    panels = [("clonotype_auc", "clonotype AUC", "Ranking quality (no cut)"),
-              ("lopo_accuracy", "accuracy", "Accuracy, leave-one-patient-out"),
-              ("cells_averaged", "cells averaged", "How much data the rule reads")]
+    panels = [("clonotype_auc", "clonotype AUC", "Clonotype AUC"),
+              ("lopo_accuracy", "accuracy", "LOPO accuracy"),
+              ("cells_averaged", "cells averaged", "Cells averaged")]
     for ax, (col, ylab, title) in zip(axes, panels):
         ax.plot(sw.f, sw[col], "-o", color=SHIP_C, linewidth=2.2, markersize=6,
                 markeredgecolor="white", markeredgewidth=1.3)
@@ -281,12 +279,10 @@ def fig_sweep(sw, out_dir):
             ax.spines[s].set_visible(False)
         ax.grid(color=GRID, linewidth=0.9)
         ax.set_axisbelow(True)
-        ax.set_title(title, fontsize=11.6, fontweight="bold", pad=10)
+        ax.set_title(title, pad=10)
         ax.set_xlabel("f = fraction of each clone averaged", fontsize=10)
         ax.set_ylabel(ylab, fontsize=10)
-    fig.suptitle("Does it matter how much of each clone you average?",
-                 fontsize=14, fontweight="bold", y=1.04)
-    fig.savefig(out_dir / "fig_top_fraction.png", dpi=190, bbox_inches="tight",
+    fig.savefig(out_dir / "fig_top_fraction.png", dpi=300, bbox_inches="tight",
                 facecolor="white")
     plt.close(fig)
     print(f"  wrote fig_top_fraction.png")

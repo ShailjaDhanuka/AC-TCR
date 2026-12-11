@@ -10,10 +10,28 @@ The rule
 4. Clonotypes above the break are Reactive; the call is broadcast back to
    every cell of the clonotype.
 
-Without TCR data there is no clonotype to aggregate over, so steps 2-4
-collapse to a Fisher-Jenks break on the cell scores themselves. That is what
-`--no-tcr` selects, and it is the only part of the pipeline it changes: the
-11-gene model has no clonal feature, so the SCORES are identical either way.
+A cell whose TCR was not recovered has no clonotype id, so step 2 has
+nothing to group it with. It is treated as a clonotype of size one: for
+n = 1, step 2 takes max(1, ceil(1 * f)) = 1 cell, so the clonotype score IS
+that cell's own score. Such cells then enter step 3 like any other clonotype
+-- they count towards the break and are called by it. This is not a special
+case: 76% of the pan-cancer clonotypes and 78% of the PDAC clonotypes are
+genuinely of size one and are already scored exactly this way, so excluding
+the TCR-less cells would treat identical evidence differently on the strength
+of a missing identifier alone, and would drop 8.7% of the pan-cancer cells
+and 19.4% of the PDAC cells out of every downstream figure.
+
+Two columns record this, so nothing downstream has to guess which score a
+cell was called on: `clonotype_unit` is the id the aggregation actually used
+(the real clonotype, or a synthetic `no_tcr_singleton:<cell_id>`), and
+`clonotype_source` is "TCR clonotype" or "no TCR, singleton".
+`clonotype_score` and `reactivity_call` are therefore never NaN.
+
+Without TCR data for ANY cell there is nothing to aggregate at all, so steps
+2-4 collapse to a Fisher-Jenks break on the cell scores themselves. That is
+what `--no-tcr` selects, and it is the only part of the pipeline it changes:
+the 11-gene model has no clonal feature, so the SCORES are identical either
+way.
 
 Why the top quartile
 --------------------
@@ -66,10 +84,23 @@ __all__ = [
     "clonotype_scores",
     "classify_with_clonotypes",
     "classify_without_clonotypes",
+    "singleton_units",
+    "SINGLETON_PREFIX",
+    "UNIT_COL",
+    "SOURCE_COL",
+    "SOURCE_TCR",
+    "SOURCE_SINGLETON",
 ]
 
 TOP_FRACTION = 0.25
 REACTIVE, BYSTANDER = "Reactive", "Bystander"
+
+# a TCR-less cell becomes its own one-cell clonotype under this prefix
+SINGLETON_PREFIX = "no_tcr_singleton:"
+UNIT_COL = "clonotype_unit"          # the id the aggregation actually used
+SOURCE_COL = "clonotype_source"      # where that id came from
+SOURCE_TCR = "TCR clonotype"
+SOURCE_SINGLETON = "no TCR, singleton"
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +203,35 @@ def clonotype_scores(cells: pd.DataFrame, score_col: str = "P_TR",
     return out
 
 
+def singleton_units(cells: pd.DataFrame,
+                    clonotype_col: str = "clonotype_id",
+                    prefix: str = SINGLETON_PREFIX):
+    """Every cell gets an aggregation unit; TCR-less cells get their own.
+
+    Returns (unit, source, n_singletons): `unit` is the clonotype id to group
+    on -- the real one where there is one, otherwise a synthetic
+    `<prefix><cell_id>` unique to that cell -- and `source` labels which of
+    the two it is. Neither ever contains NaN.
+    """
+    missing = cells[clonotype_col].isna()
+    real = cells.loc[~missing, clonotype_col].astype(str)
+    if len(real) and real.str.startswith(prefix).any():
+        raise ValueError(
+            f"a real clonotype id already starts with '{prefix}', which is "
+            f"reserved for cells that have no TCR. Pass a different prefix.")
+
+    if "cell_id" in cells.columns:
+        tag = cells.loc[missing, "cell_id"].astype(str)
+    else:
+        tag = pd.Series(np.arange(int(missing.sum())).astype(str),
+                        index=cells.index[missing])
+    unit = cells[clonotype_col].astype(object).copy()
+    unit[missing] = prefix + tag
+    source = pd.Series(np.where(missing, SOURCE_SINGLETON, SOURCE_TCR),
+                       index=cells.index)
+    return unit, source, int(missing.sum())
+
+
 # ---------------------------------------------------------------------------
 # The two classification routes
 # ---------------------------------------------------------------------------
@@ -188,22 +248,43 @@ def _degenerate(frac: float, threshold: float, unit: str) -> bool:
 def classify_with_clonotypes(cells: pd.DataFrame, score_col: str = "P_TR",
                              clonotype_col: str = "clonotype_id",
                              fraction: float = TOP_FRACTION,
-                             extra: dict | None = None):
+                             extra: dict | None = None,
+                             singleton_no_tcr: bool = True):
     """Top-fraction score per clonotype, Fisher-Jenks on those, call broadcast
     back to the cells.
 
     Returns (cells_with_calls, clonotypes, threshold). `cells` gains
-    `clonotype_score` and `reactivity_call`; `clonotypes` gains `call`.
-    Cells whose clonotype is NaN get no call (NaN) -- they are not silently
-    pooled into a pseudo-clone.
+    `clonotype_unit`, `clonotype_source`, `clonotype_score` and
+    `reactivity_call`; `clonotypes` gains `call` and is keyed by
+    `clonotype_unit`, keeping the real `clonotype_col` alongside (NaN on the
+    singleton rows).
+
+    A cell with no clonotype is its own one-cell clonotype, scored on its own
+    score, counted in the break and called by it -- see the module docstring.
+    `singleton_no_tcr=False` restores the old behaviour, where such cells were
+    dropped from the break and left uncalled; it is here for comparing against
+    archived runs, not for production.
     """
-    scored = cells[cells[clonotype_col].notna()]
-    if scored.empty:
+    n_with_tcr = int(cells[clonotype_col].notna().sum())
+    if n_with_tcr == 0:
         raise ValueError(
             f"no cell has a clonotype in column '{clonotype_col}'. Pass "
             f"--no-tcr to classify on cell scores instead.")
 
-    clono = clonotype_scores(scored, score_col, clonotype_col, fraction, extra)
+    unit, source, n_no_tcr = singleton_units(cells, clonotype_col)
+    work = cells.copy()
+    work[UNIT_COL] = unit
+    work[SOURCE_COL] = source
+    if not singleton_no_tcr:
+        work = work[work[clonotype_col].notna()]
+
+    # carry the real id and the source onto the clonotype rows, so a reader
+    # can always tell a one-cell clone from a cell that had no TCR at all
+    ex = dict(extra or {})
+    ex.setdefault(SOURCE_COL, SOURCE_COL)
+    ex.setdefault(clonotype_col, clonotype_col)
+    clono = clonotype_scores(work, score_col, UNIT_COL, fraction, ex)
+
     threshold = fj_threshold(clono["clonotype_score"].values)
     frac = float((clono["clonotype_score"] >= threshold).mean())
     if _degenerate(frac, threshold, "clonotype"):
@@ -212,15 +293,23 @@ def classify_with_clonotypes(cells: pd.DataFrame, score_col: str = "P_TR",
                              REACTIVE, BYSTANDER)
 
     out = cells.copy()
-    by_id = clono.set_index(clonotype_col)
-    out["clonotype_score"] = out[clonotype_col].map(by_id["clonotype_score"])
-    out["reactivity_call"] = out[clonotype_col].map(by_id["call"])
+    out[UNIT_COL] = unit
+    out[SOURCE_COL] = source
+    by_id = clono.set_index(UNIT_COL)
+    out["clonotype_score"] = out[UNIT_COL].map(by_id["clonotype_score"])
+    out["reactivity_call"] = out[UNIT_COL].map(by_id["call"])
 
-    n_no_tcr = int(out[clonotype_col].isna().sum())
-    if n_no_tcr:
-        print(f"NOTE: {n_no_tcr} of {len(out)} cells have no clonotype and are "
-              f"left uncalled. Use --no-tcr to classify every cell on its own "
-              f"score instead.")
+    if n_no_tcr and singleton_no_tcr:
+        n_r = int((out.loc[out[SOURCE_COL] == SOURCE_SINGLETON,
+                           "reactivity_call"] == REACTIVE).sum())
+        print(f"NOTE: {n_no_tcr:,} of {len(out):,} cells have no clonotype; "
+              f"each is treated as its own one-cell clonotype, scored on its "
+              f"own {score_col}. They contribute {n_no_tcr:,} of the "
+              f"{len(clono):,} clonotypes the break is fitted on, and "
+              f"{n_r:,} of them are called {REACTIVE}.")
+    elif n_no_tcr:
+        print(f"NOTE: {n_no_tcr:,} of {len(out):,} cells have no clonotype and "
+              f"are left uncalled (singleton_no_tcr=False).")
     return out, clono, threshold
 
 

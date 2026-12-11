@@ -25,7 +25,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from actcr.thresholds import (TOP_FRACTION, classify_with_clonotypes,  # noqa: E402
+from actcr.thresholds import (SINGLETON_PREFIX, SOURCE_COL, SOURCE_SINGLETON,
+                              SOURCE_TCR, TOP_FRACTION, UNIT_COL,
+                              classify_with_clonotypes,  # noqa: E402
                               classify_without_clonotypes, clonotype_scores,
                               fj_break_raw, fj_threshold, top_fraction_score)
 
@@ -175,12 +177,54 @@ def test_clonotype_route_uses_top_quartile_not_mean():
     assert abs(a.clonotype_score - 0.875) < 1e-9, a.clonotype_score
 
 
-def test_cells_without_a_clonotype_are_left_uncalled():
+def test_cell_without_a_clonotype_becomes_a_one_cell_clonotype():
+    """A cell with no TCR is its own clonotype, scored on its own score.
+
+    It must leave clonotype A (so A loses that cell), appear as its own row
+    in the clonotype table, and come back with a real call -- never NaN,
+    which downstream `.eq("Reactive")` would silently file as bystander.
+    """
     df = _toy()
     df.loc[0, "clonotype_id"] = np.nan
-    cells, clono, _ = classify_with_clonotypes(df)
+    own = float(df.loc[0, "P_TR"])
+    cells, clono, thr = classify_with_clonotypes(df)
+
+    assert cells.reactivity_call.notna().all()
+    assert cells.loc[0, SOURCE_COL] == SOURCE_SINGLETON
+    assert (cells.loc[cells.index != 0, SOURCE_COL] == SOURCE_TCR).all()
+    assert str(cells.loc[0, UNIT_COL]).startswith(SINGLETON_PREFIX)
+
+    # scored on its own score, exactly as a real size-1 clonotype would be
+    assert abs(cells.loc[0, "clonotype_score"] - own) < 1e-12
+    row = clono.set_index(UNIT_COL).loc[cells.loc[0, UNIT_COL]]
+    assert row.n_cells == 1 and row.n_cells_averaged == 1
+    assert abs(row.clonotype_score - own) < 1e-12
+    assert pd.isna(row["clonotype_id"])          # no real id to report
+
+    # and it is called by the same break as everything else
+    expected = "Reactive" if own >= thr else "Bystander"
+    assert cells.loc[0, "reactivity_call"] == expected
+
+    # the clonotype it left is one cell smaller, and it is counted in the break
+    assert clono.set_index(UNIT_COL).loc["A"].n_cells == 5
+    assert len(clono) == 4
+
+
+def test_singleton_cells_count_towards_the_break():
+    """The break is fitted on the singletons too, not just the real clones."""
+    df = _toy()
+    df.loc[[0, 1, 2], "clonotype_id"] = np.nan
+    _, clono_on, _ = classify_with_clonotypes(df)
+    _, clono_off, _ = classify_with_clonotypes(df, singleton_no_tcr=False)
+    assert len(clono_on) == len(clono_off) + 3
+
+
+def test_singleton_no_tcr_false_restores_the_old_behaviour():
+    df = _toy()
+    df.loc[0, "clonotype_id"] = np.nan
+    cells, clono, _ = classify_with_clonotypes(df, singleton_no_tcr=False)
     assert pd.isna(cells.loc[0, "reactivity_call"])
-    assert clono.set_index("clonotype_id").loc["A"].n_cells == 5
+    assert clono.set_index(UNIT_COL).loc["A"].n_cells == 5
 
 
 def test_no_tcr_route_calls_every_cell_on_its_own_score():

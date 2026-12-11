@@ -17,6 +17,15 @@ is roughly half quiet cells while a bystander clone is almost entirely quiet,
 so averaging everything dilutes one class and not the other. See
 actcr/thresholds.py for the numbers behind that.
 
+On the training dataset (--known-label-col)
+-------------------------------------------
+PDAC is the set the model was fitted on, so predicting its 118 labelled
+clonotypes would be in-sample. With --known-label-col the labelled
+clonotypes are held out of the Fisher-Jenks fit and keep their TRUE call;
+the break is fitted on the remaining, never-seen clonotypes alone and
+applied only to them. The output carries `call_source`, "true label" or
+"predicted", so every downstream table can say which cells are which.
+
 Without TCR data (--no-tcr)
 ---------------------------
 There is no clonotype to aggregate over, so the Fisher-Jenks break is taken on
@@ -42,6 +51,7 @@ Usage
 Output
 ------
   <name>_cell_calls.csv          every cell: P_TR, clonotype score, call
+                                 (+ call_source with --known-label-col)
   <name>_clonotype_calls.csv     every clonotype (clonotype route only)
   <name>_per_patient.csv         reactive fraction per patient
   <name>_classification_summary.json
@@ -57,9 +67,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from actcr import (CLONOTYPE_COL, TOP_FRACTION, classify_with_clonotypes,
-                   classify_without_clonotypes, counts_and_rates,
-                   fj_break_raw, per_group_table, ranking_metrics)
+from actcr import (CLONOTYPE_COL, SOURCE_COL, SOURCE_SINGLETON, SOURCE_TCR,
+                   TOP_FRACTION, UNIT_COL, classify_with_clonotypes,
+                   classify_without_clonotypes, clonotype_scores,
+                   counts_and_rates, fj_break_raw, per_group_table,
+                   ranking_metrics)
+from actcr.thresholds import BYSTANDER, REACTIVE
 
 
 def _truth(series: pd.Series) -> pd.Series:
@@ -68,6 +81,81 @@ def _truth(series: pd.Series) -> pd.Series:
     return pd.Series(np.where(s.isin(["TR", "1", "TRUE", "REACTIVE"]), 1,
                      np.where(s.isin(["NTR", "0", "FALSE", "BYSTANDER"]), 0, -1)),
                      index=series.index)
+
+
+def _classify_holding_out_labels(cells: pd.DataFrame, args, extra):
+    """Labelled clonotypes keep their true call; the break comes from the rest.
+
+    Returns the same (cells_with_calls, clonotypes, threshold) triple as
+    classify_with_clonotypes, with a `call_source` column added to both.
+    """
+    if args.known_label_col not in cells.columns:
+        sys.exit(f"--known-label-col '{args.known_label_col}' is not a column "
+                 f"of the scores file; found {list(cells.columns)}")
+    ct_col = args.clonotype_col
+    truth = _truth(cells[args.known_label_col])
+    labelled = cells[(truth >= 0) & cells[ct_col].notna()]
+    known = (labelled.assign(_y=truth.loc[labelled.index])
+             .groupby(ct_col, observed=True)._y.agg(lambda v: int(v.iloc[0])))
+    if known.empty:
+        sys.exit(f"no cell has a TR/NTR value in '{args.known_label_col}'")
+    is_known = cells[ct_col].isin(set(known.index))
+
+    unseen = cells[~is_known]
+    n_unseen_ct = int(unseen[ct_col].nunique())
+    print(f"Holding out {len(known):,} labelled clonotypes "
+          f"({int(is_known.sum()):,} cells): they keep their true call.\n"
+          f"The break is fitted on the {n_unseen_ct:,} unlabelled clonotypes "
+          f"({len(unseen):,} cells) and applied only to them.")
+
+    called_u, clono_u, threshold = classify_with_clonotypes(
+        unseen, score_col=args.score_col, clonotype_col=ct_col,
+        fraction=args.top_fraction, extra=extra)
+    clono_u["call_source"] = "predicted"
+
+    # the held-out clonotypes: same top-fraction score, call taken from truth.
+    # every labelled cell has a TCR by construction, so these are all real
+    # clonotypes and the unit is just the clonotype id.
+    clono_k = clonotype_scores(labelled, score_col=args.score_col,
+                               clonotype_col=ct_col,
+                               fraction=args.top_fraction, extra=extra)
+    clono_k["call"] = clono_k[ct_col].map(known).map({1: REACTIVE,
+                                                      0: BYSTANDER})
+    clono_k[UNIT_COL] = clono_k[ct_col]
+    clono_k[SOURCE_COL] = SOURCE_TCR
+    clono_k["call_source"] = "true label"
+    clono = pd.concat([clono_k, clono_u], ignore_index=True)
+
+    # the unseen rows carry the classifier's own per-cell columns, which
+    # already handle the TCR-less cells as one-cell clonotypes; the known
+    # rows are filled from the true-label table
+    carried = [UNIT_COL, SOURCE_COL, "clonotype_score", "reactivity_call"]
+    out = cells.copy()
+    for col in carried:
+        # object dtype, or the float NaN column refuses the string columns
+        out[col] = pd.Series(np.nan, index=out.index, dtype=object)
+    out.loc[called_u.index, carried] = called_u[carried]
+    kmap = clono_k.set_index(ct_col)
+    out.loc[is_known, UNIT_COL] = out.loc[is_known, ct_col]
+    out.loc[is_known, SOURCE_COL] = SOURCE_TCR
+    out.loc[is_known, "clonotype_score"] = out.loc[is_known, ct_col].map(
+        kmap["clonotype_score"])
+    out.loc[is_known, "reactivity_call"] = out.loc[is_known, ct_col].map(
+        kmap["call"])
+    out["call_source"] = np.where(
+        is_known, "true label",
+        np.where(out[SOURCE_COL] == SOURCE_SINGLETON,
+                 "predicted (no TCR, singleton)", "predicted"))
+    out["clonotype_score"] = pd.to_numeric(out["clonotype_score"])
+    if out["reactivity_call"].isna().any():
+        raise AssertionError(
+            f"{int(out['reactivity_call'].isna().sum())} cells came out of the "
+            f"held-out route with no call; every cell must be called.")
+    kr = int((clono_k["call"] == REACTIVE).sum())
+    ur = int((clono_u["call"] == REACTIVE).sum())
+    print(f"  true labels: {kr:,} Reactive of {len(clono_k):,} clonotypes\n"
+          f"  predicted:   {ur:,} Reactive of {len(clono_u):,} clonotypes")
+    return out, clono, threshold
 
 
 def main():
@@ -88,6 +176,13 @@ def main():
     ap.add_argument("--label-col", default=None,
                     help="ground-truth column (TR/NTR), if the data has one; "
                          "adds a metrics table")
+    ap.add_argument("--known-label-col", default=None,
+                    help="ground-truth column (TR/NTR) whose labelled "
+                         "CLONOTYPES are held out of the Fisher-Jenks fit and "
+                         "keep their true call; the break is fitted on the "
+                         "unlabelled clonotypes alone. For the training "
+                         "dataset, where predicting the labelled clonotypes "
+                         "would be in-sample. Clonotype route only.")
     ap.add_argument("--name", default=None)
     args = ap.parse_args()
 
@@ -127,9 +222,13 @@ def main():
         pct = int(round(args.top_fraction * 100))
         print(f"Route: clonotype -- top {pct}% of each clone, then Fisher-Jenks")
         extra = {args.patient_col: args.patient_col} if args.patient_col in cells.columns else None
-        called, clono, threshold = classify_with_clonotypes(
-            cells, score_col=args.score_col, clonotype_col=args.clonotype_col,
-            fraction=args.top_fraction, extra=extra)
+        if args.known_label_col:
+            called, clono, threshold = _classify_holding_out_labels(
+                cells, args, extra)
+        else:
+            called, clono, threshold = classify_with_clonotypes(
+                cells, score_col=args.score_col, clonotype_col=args.clonotype_col,
+                fraction=args.top_fraction, extra=extra)
         unit = "clonotype"
 
     n_react = int((called["reactivity_call"] == "Reactive").sum())
