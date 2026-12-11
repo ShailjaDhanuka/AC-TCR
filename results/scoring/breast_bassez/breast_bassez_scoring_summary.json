@@ -1,0 +1,15 @@
+{
+  "dataset": "breast_bassez",
+  "input": "final_dataset\\breast_bassez\\breast_bassez_allcells_final.h5ad",
+  "n_cells": 19283,
+  "n_patients": 31,
+  "has_clonotypes": false,
+  "n_clonotypes": 0,
+  "n_cells_with_clonotype": 0,
+  "model": "C:\\Users\\shail\\Desktop\\Shailja_everything\\immune_project\\MANUSCRIPT\\models\\random_forest_11gene.joblib",
+  "model_description": "random_forest | 11 features | clonal feature: no",
+  "P_TR_mean": 0.36007558728288047,
+  "P_TR_min": 0.11097728475745713,
+  "P_TR_max": 0.978478144497426,
+  "scores_csv": "results\\scoring\\breast_bassez\\breast_bassez_cell_scores.csv"
+}

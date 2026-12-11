@@ -1,0 +1,13 @@
+{
+  "dataset": "kidney_krishna",
+  "route": "no_tcr",
+  "top_fraction": null,
+  "threshold": 0.5447799630985163,
+  "threshold_unit": "cell",
+  "n_cells": 41842,
+  "n_cells_called": 41842,
+  "n_cells_reactive": 24088,
+  "cell_reactive_fraction": 0.5756894985899336,
+  "n_clonotypes": 0,
+  "n_clonotypes_reactive": 0
+}

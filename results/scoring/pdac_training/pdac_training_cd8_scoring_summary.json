@@ -1,0 +1,15 @@
+{
+  "dataset": "pdac_training_cd8",
+  "input": "final_dataset\\pdac_training\\pdac_training_cd8_final.h5ad",
+  "n_cells": 17855,
+  "n_patients": 9,
+  "has_clonotypes": true,
+  "n_clonotypes": 5731,
+  "n_cells_with_clonotype": 14396,
+  "model": "C:\\Users\\shail\\Desktop\\Shailja_everything\\immune_project\\MANUSCRIPT\\models\\random_forest_11gene.joblib",
+  "model_description": "random_forest | 11 features | clonal feature: no",
+  "P_TR_mean": 0.3676492568915889,
+  "P_TR_min": 0.11068575296686321,
+  "P_TR_max": 0.9797440284949431,
+  "scores_csv": "results\\scoring\\pdac_training\\pdac_training_cd8_cell_scores.csv"
+}

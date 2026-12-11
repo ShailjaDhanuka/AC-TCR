@@ -1,0 +1,13 @@
+{
+  "dataset": "pdac_training",
+  "route": "clonotype",
+  "top_fraction": 0.25,
+  "threshold": 0.4135327599888769,
+  "threshold_unit": "clonotype",
+  "n_cells": 17855,
+  "n_cells_called": 17855,
+  "n_cells_reactive": 7259,
+  "cell_reactive_fraction": 0.40655278633436015,
+  "n_clonotypes": 9190,
+  "n_clonotypes_reactive": 2474
+}

@@ -1,0 +1,13 @@
+{
+  "dataset": "pancancer_zheng",
+  "route": "clonotype",
+  "top_fraction": 0.25,
+  "threshold": 0.4162210683378892,
+  "threshold_unit": "clonotype",
+  "n_cells": 101692,
+  "n_cells_called": 101692,
+  "n_cells_reactive": 60370,
+  "cell_reactive_fraction": 0.5936553514534083,
+  "n_clonotypes": 43227,
+  "n_clonotypes_reactive": 16802
+}

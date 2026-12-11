@@ -1,0 +1,32 @@
+{
+  "permutation_null": {
+    "real_accuracy": 0.7796610169491526,
+    "real_auc": 0.853968253968254,
+    "null_accuracy_mean": 0.575135593220339,
+    "p_accuracy": 0.0,
+    "null_auc_mean": 0.5974580086580087,
+    "p_auc": 0.0,
+    "n_permutations": 1000
+  },
+  "clone_size_confound": {
+    "auc_score": 0.853968253968254,
+    "auc_size_alone": 0.4067821067821068,
+    "auc_size_z": 0.3453102453102453,
+    "corr_score_log_size": -0.16201237325942713,
+    "auc_size_removed": 0.8525252525252525
+  },
+  "positive_fraction": {
+    "cell_break": 0.4901118987684039,
+    "window_lo": 0.19675680452456698,
+    "window_hi": 0.3995548332391181,
+    "shipped_f_inside_window": true,
+    "reactive_median": 0.5611888111888111,
+    "bystander_median": 0.09081632653061225
+  },
+  "pseudo_replication": {
+    "n_cells": 3990,
+    "n_clonotypes": 118,
+    "ci_inflation_factor": 5.814942761716051,
+    "largest_clone_cells": 243
+  }
+}
